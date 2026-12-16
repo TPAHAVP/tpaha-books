@@ -9,7 +9,21 @@ or in the repository; nothing has connected to Microsoft 365; no production work
 
 ---
 
-## 2026-12-15 — Corrections from the independent review of 2026-12-13/15, and the 2027 connection prepared: **built and tested locally; NOT published; 2027 still disabled; awaiting review and Cody's approval**
+## 2026-12-15 — Corrections from the independent review of 2026-12-13/15, and the 2027 connection prepared: **Stage 1 PUBLISHED 2026-12-15 as commit `4beda2b` (release 2026.12.15); 2027 still disabled; Stage 2 (2027 activation) NOT approved and not done**
+
+**Publication record (Stage 1).** Cody approved Stage 1 on 2026-12-15 after ChatGPT's independent review. The
+39 site files matched the reviewed SHA-256 list before the commit; `verify:config` 60/60, unit 274/274 and the
+browser suite (481 passed, 2 skipped) were rerun first. Pushed to `main` as `4beda2b`; GitHub Pages served
+release 2026.12.15 within about a minute, and all 39 published files are byte-identical to the commit. Checked
+on the published site without signing in (desktop Chromium, phone Chromium, phone WebKit): the root,
+`index.html` and `ledger.html` show only "Sign in with Microsoft"; no records, year list or links before
+sign-in; the service worker caches `tpaha-books-2026.12.15`; the sign-in goes to Microsoft with `prompt=login`
+and the registered callback, unchanged; 2026 ids unchanged; 2027 disabled with blank ids. **Still pending, with
+a real Microsoft sign-in and real devices (Cody):** sign-in, year list, opening 2026, Change year, 2027 "Coming
+soon", second tab read-only, close and reopen, idle lock, an upgraded phone, the PDF shortcut. No write-capable
+self-test and no test transaction were made. No workbook, OneDrive item, sharing or Entra setting was changed.
+Rollback: revert `4beda2b` with a new `appVersion` (never force-push); rehearsed in a throwaway worktree, where
+the reverted `site/` tree equals the previous release's.
 
 Briefs: `Claude_Treasurer_Review_2027.md` and `Claude_Treasurer_Dec15.md` (kept outside the repository). Nothing
 was committed, pushed or published; no Entra setting, OneDrive file, sharing setting, Office Script or workbook
