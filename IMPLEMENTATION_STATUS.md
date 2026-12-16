@@ -23,6 +23,16 @@ permission, script or Microsoft setting was changed; no live entry and no write-
 established: the Treasurer page opening the real 2027 workbook (first possible after publishing). Results:
 `data/review/2026-12-16-stage2-activation/STAGE2-RESULTS.md`.
 
+**Publication (2026-12-16).** Brief `Claude_Treasurer_Stage2.md` as updated with the approval. Before the push:
+39 of 39 site files equal to the reviewer's list, suites rerun (63/63, 274/274, 496 passed, 2 skipped), both
+workbooks rechecked read-only and unchanged. After the push: 39 of 39 published files byte-identical to
+`a5ff9ba`; sign-in address, callback and the `ledger.html` PDF address unchanged. Signed in on the live site
+(Cody typed the sign-in): 2027 opens `TPAHA_2027.xlsx`, empty, prior-year balance shown as not entered; 2026
+opens `TPAHA_2026.xlsx` with all its records and matching totals; each opening made read requests only; both
+files unchanged afterwards. Still open: the treasurer's first real 2027 entry (expected number 1), the approved
+prior-year balance, and the phone close/reopen through the OneDrive PDF. Rollback rehearsed, not performed.
+Evidence: `data/review/2026-12-16-stage2-deployment/STAGE2-DEPLOYMENT-RESULTS.md`.
+
 ---
 
 ## 2026-12-15 — Corrections from the independent review of 2026-12-13/15, and the 2027 connection prepared: **Stage 1 PUBLISHED 2026-12-15 as commit `4beda2b` (release 2026.12.15); 2027 still disabled; Stage 2 (2027 activation) NOT approved and not done**
