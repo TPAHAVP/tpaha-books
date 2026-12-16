@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { findCandidates, workbookKey, rememberWorkbook, recallWorkbook, forgetWorkbook, resolveConfigured } from '../../site/js/workbook/locate.js';
+import { findCandidates, workbookKey, rememberWorkbook, recallWorkbook, forgetWorkbook, configuredWorkbooks } from '../../site/js/workbook/locate.js';
 
 class MemStorage {
   constructor() { this.m = new Map(); }
@@ -64,8 +64,82 @@ test('remember / recall / forget are per tenant, account and app', () => {
   assert.equal(recallWorkbook(storage, who), null);
 });
 
-test('resolveConfigured returns the configured workbook only when both ids are present', () => {
-  assert.equal(resolveConfigured({ workbooks: { ledger: { driveId: '', itemId: '', name: '' } } }, 'ledger'), null);
-  assert.deepEqual(resolveConfigured({ workbooks: { ledger: { driveId: 'D', itemId: 'I', name: 'n.xlsx' } } }, 'ledger'), { driveId: 'D', itemId: 'I', name: 'n.xlsx', source: 'config' });
-  assert.equal(resolveConfigured({}, 'ledger'), null);
+test('configuredWorkbooks lists the workbooks of the enabled years only, each with its year', () => {
+  const years = [
+    { year: 2026, enabled: true, workbook: { driveId: 'D', itemId: 'I26', name: 'a.xlsx' } },
+    { year: 2027, enabled: false, workbook: { driveId: 'D', itemId: 'I27', name: 'b.xlsx' } },
+    { year: 2028, enabled: true, workbook: { driveId: '', itemId: '', name: '' } },
+  ];
+  assert.deepEqual(configuredWorkbooks({ years }), [{ year: 2026, driveId: 'D', itemId: 'I26', name: 'a.xlsx', source: 'config' }]);
+  assert.deepEqual(configuredWorkbooks({}), []);
+});
+
+// ---- Diagnostics: finding the workbook of a year that is listed but not enabled yet (2027 before activation) ----
+import { configuredNames, describeNameMatch } from '../../site/js/workbook/locate.js';
+
+const YEARS = { years: [
+  { year: 2026, enabled: true, workbook: { name: 'TPAHA_2026.xlsx', driveId: 'D', itemId: 'I26' } },
+  { year: 2027, enabled: false, workbook: { name: 'TPAHA_2027.xlsx', driveId: '', itemId: '' } },
+] };
+const file = (id, name, folder = '/drive/root:/Financial Records', when = '2026-12-14T00:00:00Z') => ({ id, name, size: 83716, lastModifiedDateTime: when, webUrl: '', parentReference: { driveId: 'DRIVE-ME', path: folder }, file: {} });
+
+test('configuredNames lists the file name of every listed year, enabled or not, and nothing else', () => {
+  assert.deepEqual(configuredNames(YEARS), [{ year: 2026, name: 'TPAHA_2026.xlsx', enabled: true }, { year: 2027, name: 'TPAHA_2027.xlsx', enabled: false }]);
+  assert.deepEqual(configuredNames({ years: [{ year: 2028, enabled: false, workbook: { name: '' } }] }), []);
+  assert.deepEqual(configuredNames({}), []);
+});
+
+test('findCandidates searches the member\'s own OneDrive for each configured file name, so a 2027 file is found before 2027 is enabled', async () => {
+  const asked = [];
+  const get = async path => {
+    if (path.includes('/sharedWithMe')) return { value: [] };
+    const q = decodeURIComponent(/search\(q='([^']*)'\)/.exec(path)[1]);
+    asked.push(q);
+    if (q === 'TPAHA_2026') return { value: [file('I26', 'TPAHA_2026.xlsx')] };
+    if (q === 'TPAHA_2027') return { value: [file('I27', 'TPAHA_2027.xlsx'), file('I27T', 'TPAHA_2027_TEST_v2.xlsx'), file('I27B', 'TPAHA_2027 (1).xlsx')] };
+    return { value: [] };
+  };
+  const c = await findCandidates(get, { query: 'TPAHA_2026', names: configuredNames(YEARS).map(n => n.name) });
+  assert.deepEqual(asked, ['TPAHA_2026', 'TPAHA_2027'], 'one search per distinct name, the old term not repeated');
+  assert.deepEqual(c.map(x => x.itemId).sort(), ['I26', 'I27', 'I27B', 'I27T']);
+  assert.deepEqual(c.warnings, []);
+});
+
+test('one failing search does not hide what the others found', async () => {
+  const get = async path => {
+    if (path.includes('/sharedWithMe')) return { value: [] };
+    if (path.includes('TPAHA_2027')) throw new Error('Graph 503');
+    return { value: [file('I26', 'TPAHA_2026.xlsx')] };
+  };
+  const c = await findCandidates(get, { query: 'TPAHA_2026', names: ['TPAHA_2026.xlsx', 'TPAHA_2027.xlsx'] });
+  assert.deepEqual(c.map(x => x.itemId), ['I26']);
+  assert.equal(c.warnings.length, 1);
+  assert.match(c.warnings[0], /TPAHA_2027/);
+});
+
+test('describeNameMatch tells the configured file from test copies, backups and numbered copies, and never chooses', () => {
+  const names = configuredNames(YEARS);
+  const list = [
+    { name: 'TPAHA_2027.xlsx', driveId: 'D', itemId: 'A' },
+    { name: 'TPAHA_2027_TEST_v2.xlsx', driveId: 'D', itemId: 'B' },
+    { name: 'TPAHA_2027 (1).xlsx', driveId: 'D', itemId: 'C' },
+    { name: 'TPAHA_2027 backup.xlsx', driveId: 'D', itemId: 'E' },
+    { name: 'tpaha_2026.XLSX', driveId: 'D', itemId: 'F' },
+    { name: 'Winter storage.xlsx', driveId: 'D', itemId: 'G' },
+  ];
+  const m = list.map(c => describeNameMatch(c, names, list));
+  assert.deepEqual(m.map(x => x.kind), ['exact', 'similar', 'similar', 'similar', 'exact', 'other']);
+  assert.deepEqual(m.map(x => x.year), [2027, 2027, 2027, 2027, 2026, null]);
+  assert.match(m[0].text, /exact configured name for 2027/i);
+  assert.match(m[0].text, /not enabled/i);
+  assert.match(m[1].text, /not the configured name/i);
+  assert.equal(m[0].ambiguous, false);
+});
+
+test('two files with the exact configured name are both flagged as ambiguous', () => {
+  const names = configuredNames(YEARS);
+  const list = [{ name: 'TPAHA_2027.xlsx', driveId: 'D1', itemId: 'A' }, { name: 'TPAHA_2027.xlsx', driveId: 'D2', itemId: 'B' }];
+  const m = list.map(c => describeNameMatch(c, names, list));
+  assert.deepEqual(m.map(x => x.ambiguous), [true, true]);
+  assert.match(m[0].text, /more than one file has this exact name/i);
 });

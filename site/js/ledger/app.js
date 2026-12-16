@@ -1,7 +1,31 @@
-// Treasurer Ledger screen. The workbook is the record: every figure shown is read from it, and every
-// Save is a targeted write to it followed by a read-back (see js/workbook/ledger-workbook.js).
+// TPAHA Treasurer: the one page behind the site root, index.html, ledger.html and the home-screen icon.
 //
-// Saving rules on this screen (docs/workbook-mapping.md §3b):
+// The page has two layers.
+//
+// THE DOCUMENT (`app`): who is signed in to this page, and for how long.
+// - A fresh document is locked and shows only "Sign in with Microsoft". It unlocks only with the account of an
+//   interactive sign-in Microsoft completed for this very document (js/auth.js, treasurer mode). Nothing kept by
+//   the browser unlocks it: no cached account, no stored flag, no address, no remembered year.
+// - Unlocked, it shows "Choose a financial year". A year is never opened automatically.
+// - It locks again when the page is left, when it comes back from the browser's history, when the sign-in
+//   expires, or after the inactivity limit (js/treasurer/gate.js; the limit is judged against the wall clock
+//   on every activity, every request and every return to the page, not by a timer alone). Locking closes the
+//   open year, removes everything of it from the screen, forgets this tab's tokens and stops further requests.
+//   It does not sign the member out of Microsoft 365 and cannot close other tabs.
+// - Unsaved text, unconfirmed saves, incident records and report reminders stay in this browser through a lock.
+//   They are keyed by tenant + account + workbook, so they return only when the same account opens the same
+//   workbook again, and an unconfirmed save is then only CHECKED by reading; it is never re-sent by itself.
+//
+// ONE OPENED YEAR (`state`): the ledger of the chosen year.
+// - The workbook comes from the year table in config.js and nowhere else (js/workbook/locate.js). Its own year
+//   cell must equal the chosen year before any record is read or written, also on a session Microsoft
+//   re-creates later (js/workbook/ledger-workbook.js). A mismatch stops the page; nothing is written to fix it.
+// - `state` is created when a year is opened and replaced wholesale when it is closed. The ledger markup is a
+//   fresh copy of the <template>, so no listener, form value or row of one year survives into another. Every
+//   request of a year goes through sessionFetch/sessionToken: once that year is closed its late answers are
+//   dropped and nothing further is sent.
+//
+// Saving rules on the ledger (docs/workbook-mapping.md §3b) are unchanged:
 // - every add carries one operation id; "Check workbook" and the automatic check after a reload only READ;
 //   a Save (Retry) finishes or re-sends the same operation, never a second copy of it;
 // - edits typed while a save is in flight, or after an unconfirmed attempt, stay on screen and are reported
@@ -15,34 +39,50 @@
 import { CONFIG } from '../config.js';
 import { initAuth } from '../auth.js';
 import { ExcelClient, describeLogEntry } from '../workbook/excel-client.js';
-import { MockWorkbook } from '../workbook/mock-excel.js';
-import { SAMPLE_WORKBOOK } from '../workbook/sample-workbook.js';
 import { LedgerWorkbook, ConflictError, VerificationError, UnresolvedOperationError, identityOf, makeMarker, monthOfIso } from '../workbook/ledger-workbook.js';
-import { startupWorkbook, describeAccessFailure, workbookKey } from '../workbook/locate.js';
+import { startupWorkbook, listYears, describeAccessFailure, describeYearUnavailable, describeYearMismatch, workbookKey } from '../workbook/locate.js';
+import { createGate } from '../treasurer/gate.js';
 import { SaveController } from '../save/save-controller.js';
-import { draftKey, DraftStore, DraftStorageError, installUnloadGuard, clearDraftsForAccount, combineDrafts } from '../save/drafts.js';
+import { draftKey, DraftStore, DraftStorageError, installUnloadGuard, combineDrafts } from '../save/drafts.js';
 import { incidentKey, IncidentStore } from '../save/incidents.js';
 import { reportFormattingKey, ReportFormattingStore, ReportFormattingStorageError } from '../save/report-formatting.js';
-import { createTabGuard } from '../save/tab-guard.js';
-import { h, toast, confirmDialog, setupTabs, fmtMoney, fmtDate, todayIso, signInGate } from '../ui.js';
+import { createTabGuard, isWorkbookMutation } from '../save/tab-guard.js';
+import { h, toast, confirmDialog, setupTabs, fmtMoney, fmtDate, todayIso } from '../ui.js';
 import { MONTH_NAMES, CATEGORIES, DEPOSIT_CATEGORIES, WITHDRAWAL_CATEGORIES, validateEntry, monthView, annualView, toCents } from './model.js';
 
 const $ = sel => document.querySelector(sel);
 const field = (form, name) => form.querySelector(`[name="${name}"]`);
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
-const MOCK_STATE_KEY = 'tpaha:test-mock-state';      // test mode only: the in-memory workbook survives a reload of this tab
-const TEST_FAIL_KEY = 'tpaha:test-fail-first-request'; // test mode only: a failure the sample workbook returns to the first request (access-error tests)
-const WRITER_ACK_KEY = 'tpaha:writer-ack';           // per browser session: the member confirmed the one-writer rule
 
-const state = {
-  auth: null, mode: 'test', client: null, wb: null, snapshot: null, workbook: null, who: null,
+// The document. Lives as long as the page; holds no record of any workbook.
+const app = {
+  mode: 'test',          // 'connected' (Microsoft 365) or 'test' (served locally: simulated sign-in, sample workbooks)
+  auth: null,            // js/auth.js in treasurer mode, or the test stand-in
+  gate: null,            // the lock (js/treasurer/gate.js)
+  config: CONFIG,        // the year table in force (test mode may switch the 2027 sample on for a test)
+  env: null,             // test mode only: the sample workbooks
+  signingIn: false,      // the page is leaving for the Microsoft sign-in
+  lockDone: null,        // the last lock's token clean-up; a new sign-in waits for it
+};
+// One opened year. Replaced wholesale when the year is closed.
+const freshState = () => ({
+  session: null, year: null, shown: false, client: null, wb: null, snapshot: null, workbook: null, who: null,
   month: new Date().getMonth() + 1, tab: 'entry', monthCache: new Map(), annualCache: null,
   entryCtl: null, editCtl: null, editingRef: null, drafts: null, draftWarned: false,
+  draftStored: null,          // true/false: whether the last attempt to keep the typed text in this browser worked; null: nothing to keep
   settingsDirty: false, settingsSaving: false,
+  // owner: this view may change the recovery records (drafts, unconfirmed saves, incidents, report reminders).
+  // False until this tab holds the writer lock, false again as soon as the year is closed, and it stays false
+  // in a read-only view (a second tab, or a browser that cannot provide the lock).
+  owner: false, lockUnsupported: false,
+  // writerAck: the one-writer rule was confirmed for THIS opened workbook under THIS sign-in. In memory only:
+  // a lock, another account or another workbook starts from a fresh state and is asked again.
+  writerAck: false,
   incidents: null, repaired: new Set(), lastChecks: null,
   reportFmt: null, reportFmtRec: null, reportFmtWarned: false,
-  tabGuard: null, secondaryTab: false,
-};
+  tabGuard: null, secondaryTab: false, busyCount: 0, uninstallUnload: null, loadError: null, startupNotice: null,
+});
+let state = freshState();
 
 // ---- request log ---------------------------------------------------------------------------
 // Every Graph request of this page, as the diagnostics page records them, so a live refusal is read from its
@@ -57,94 +97,419 @@ function logRequest(e) {
 function requestLogText() { return requestLog.map(e => `${e.at} ${describeLogEntry(e)}`).join('\n'); }
 
 // ---- boot --------------------------------------------------------------------------------
+const never = () => new Promise(() => {});
+const idleMinutes = () => { const m = Number(CONFIG.security && CONFIG.security.idleLimitMinutes); return Number.isFinite(m) && m > 0 ? m : 15; };
+const yearLabel = year => `${year} Financials`;
+
 async function main() {
   $('#app-version').textContent = `v${CONFIG.appVersion}`;
-  state.auth = await initAuth(CONFIG);
-  if (state.auth.mode === 'local') {
-    state.mode = 'test';
-    const mock = new MockWorkbook(SAMPLE_WORKBOOK);
-    try { const saved = sessionStorage.getItem(MOCK_STATE_KEY); if (saved) mock.importState(JSON.parse(saved)); } catch { /* fresh sample */ }
-    mock.onChange = m => { try { sessionStorage.setItem(MOCK_STATE_KEY, JSON.stringify(m.exportState())); } catch { /* ignore */ } };
-    try { const f = sessionStorage.getItem(TEST_FAIL_KEY); if (f) { sessionStorage.removeItem(TEST_FAIL_KEY); mock.failNext(JSON.parse(f)); } } catch { /* no injected failure */ }
-    window.__tpahaMock = mock;
-    window.__tpahaRequestLog = requestLogText;
-    state.client = new ExcelClient({ getToken: async () => 'test-mode', driveId: 'TEST', itemId: 'TEST', fetchImpl: (u, o) => mock.fetch(u, o), log: logRequest });
-    state.workbook = { driveId: 'TEST', itemId: 'TEST', name: mock.name, source: 'test' };
-    state.who = { tenantId: 'test', homeAccountId: 'test-user', app: 'ledger' };
-    showBanner('Test mode: in-memory copy of the workbook with made-up figures. Nothing is saved to Microsoft 365.');
+  if (CONFIG.clientId) {
+    app.mode = 'connected';
+    app.auth = await initAuth(CONFIG, { treasurer: true });   // handles a Microsoft answer first, where it landed
+    if (app.auth.navigating) return;                           // it belonged to Diagnostics or Winter Storage: handed back
   } else {
-    state.mode = 'connected';
-    if (!state.auth.account) { $('#main').replaceChildren(signInGate(state.auth, 'Treasurer Ledger')); $('#tabs').hidden = true; return; }
-    state.who = { tenantId: state.auth.tenantId || state.auth.account.tenantId || 'tenant', homeAccountId: state.auth.account.homeAccountId || state.auth.account.username, app: 'ledger' };
-    // One workbook for everyone: the one pinned in config.js. A copy this device remembered is ignored and
-    // forgotten; without a pin the page stops here. It never searches OneDrive for candidates.
-    const { workbook, replaced } = startupWorkbook({ config: CONFIG, storage: localStorage, who: state.who });
-    if (!workbook) { showConfigError(); return; }
-    state.workbook = workbook;
-    if (replaced) state.startupNotice = `This device had remembered "${replaced.name || 'another workbook'}". That choice has been cleared: the page now opens only ${workbook.name || 'the configured workbook'}.`;
-    state.client = new ExcelClient({ getToken: state.auth.getToken, driveId: state.workbook.driveId, itemId: state.workbook.itemId, log: logRequest });
+    app.mode = 'test';
+    const [{ createTestEnv }, { initMockAuth }] = await Promise.all([import('../treasurer/test-env.js'), import('../treasurer/mock-auth.js')]);
+    app.env = createTestEnv(CONFIG);
+    app.config = app.env.config;
+    app.auth = initMockAuth();
+    installTestHooks();
+    showBanner('Test mode: the sign-in is simulated and the workbooks are in-memory samples with made-up figures. Nothing is saved to Microsoft 365.');
   }
-  state.wb = new LedgerWorkbook(state.client);
-  const ids = { tenantId: state.who.tenantId, homeAccountId: state.who.homeAccountId, workbookId: workbookKey(state.workbook) };
-  state.drafts = new DraftStore(localStorage, draftKey({ ...ids, schema: 3 }));
-  state.incidents = new IncidentStore(localStorage, incidentKey(ids));
+  cleanAddress();
+  app.gate = createGate({ idleLimitMs: idleMinutes() * 60000, onLock: onGateLocked });
+  installLockTriggers();
+  $('#btn-change-year').addEventListener('click', changeYear);
+  window.__tpahaHasUnsaved = hasUnsaved;
+  window.__tpahaSecondaryTab = () => state.secondaryTab;
+  window.__tpahaBusy = isBusy;
+  const account = app.auth.account;                            // only the account of a sign-in completed for this document
+  if (account) { app.gate.unlock(account); showYearPicker(); }
+  else showSignIn(redirectNotice(app.auth.redirect));
+}
+/** Test mode only: what the browser tests reach into. None of this exists on the published site. */
+function installTestHooks() {
+  window.__tpahaMocks = app.env.mocks;
+  window.__tpahaMock = app.env.mocks[2026];
+  window.__tpahaRequestLog = requestLogText;
+  window.__tpahaAuth = { expire: () => app.auth.expire() };
+  window.__tpahaOpenYear = year => openYear(year);
+  window.__tpahaLock = reason => app.gate.lock(reason);
+}
+/** The address never carries anything the page acts on: a sign-in answer, a year, a tab of an earlier visit. */
+function cleanAddress() {
+  try { if (location.hash || location.search) history.replaceState(null, '', location.pathname); } catch { /* ignore */ }
+}
+
+// ---- the lock ------------------------------------------------------------------------------
+/** Requests of one opened year. Once it is closed nothing is sent and late answers go nowhere. */
+function sessionToken(session) {
+  return async () => {
+    if (session.closed || !app.gate.check()) return never();
+    try {
+      const token = await app.auth.getToken();          // silent renewal while unlocked; never navigates
+      if (session.closed) return never();
+      session.token = token;                             // in memory only: used once more to release the Excel session
+      return token;
+    } catch (e) {
+      if (session.closed) return never();
+      if (e && e.signInRequired) { app.gate.lock('expired'); return never(); }
+      throw e;
+    }
+  };
+}
+function sessionFetch(session, send) {
+  return (url, opts) => {
+    if (session.closed || !app.gate.check()) return never();
+    // The last step before the network: a change to the workbook leaves only from the page that holds the
+    // writer's place for this opened year. A read-only view, or a year that has been closed, sends none.
+    if (isWorkbookMutation(url, opts) && !session.canWrite()) return Promise.reject(new Error('This page is not the writer for this workbook, so the change was not sent. Nothing was written.'));
+    session.inflight += 1;
+    const answered = () => { session.inflight -= 1; if (session.inflight === 0) { const waiting = session.waiting; session.waiting = []; for (const done of waiting) done(); } };
+    return send(url, opts).then(res => { answered(); return session.closed ? never() : res; }, err => { answered(); if (session.closed) return never(); throw err; });
+  };
+}
+/** Settles once every request this opened year has sent has been answered (or has failed). */
+const requestsAnswered = session => (session.inflight === 0 ? null : new Promise(done => session.waiting.push(done)));
+const graphSend = () => (app.env ? (u, o) => app.env.fetch(u, o) : (u, o) => globalThis.fetch(u, o));
+/** Best effort: tells Excel the session is finished, so the workbook is not held until it times out. */
+function releaseExcelSession(client, session) {
+  const id = client && client.sessionId;
+  if (!id || !session.token) return;
+  client.sessionId = null;
+  try {
+    Promise.resolve(graphSend()(`${client.base}/workbook/closeSession`, { method: 'POST', keepalive: true, headers: { Authorization: `Bearer ${session.token}`, Accept: 'application/json', 'Content-Type': 'application/json', 'workbook-session-id': id }, body: '{}' })).catch(() => {});
+  } catch { /* the session ends by itself after a few minutes */ }
+}
+const GUARDED_ACTIVITY = ['pointerdown', 'keydown', 'input', 'click', 'submit'];
+const PASSIVE_ACTIVITY = ['touchstart', 'wheel', 'scroll'];
+function installLockTriggers() {
+  // Activity keeps the session alive, and is also where a tab that slept past the limit finds out: the first
+  // action after it wakes locks the page instead of being carried out.
+  const onActivity = ev => {
+    if (!app.gate.unlocked) return;
+    app.gate.touch();
+    if (!app.gate.unlocked) { ev.stopImmediatePropagation(); if (ev.cancelable) ev.preventDefault(); }
+  };
+  for (const type of GUARDED_ACTIVITY) document.addEventListener(type, onActivity, { capture: true });
+  for (const type of PASSIVE_ACTIVITY) document.addEventListener(type, () => app.gate.touch(), { capture: true, passive: true });
+  setInterval(() => app.gate.check(), 15000);
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') { document.body.classList.add('veiled'); return; }   // nothing stays painted behind another app
+    app.gate.check();
+    document.body.classList.remove('veiled');
+  });
+  window.addEventListener('focus', () => app.gate.check());
+  window.addEventListener('pagehide', () => { app.gate.lock('left'); });
+  window.addEventListener('pageshow', ev => {
+    if (!ev.persisted) return;
+    app.gate.lock('restored');           // a page the browser kept in its history: never shown as it was
+    document.body.classList.add('veiled');
+    location.reload();
+  });
+}
+function lockNotice(reason, kept) {
+  const text = {
+    idle: `Locked after ${idleMinutes()} minutes without activity. Sign in again to continue.`,
+    left: 'Locked because the page was left. Sign in again to continue.',
+    restored: 'Locked because the page was reopened from the browser\'s history. Sign in again to continue.',
+    expired: 'Your Microsoft sign-in has expired. Sign in again to continue.',
+  }[reason] || 'Locked. Sign in again to continue.';
+  // Only what is true is said (review 2026-12-13, section 3). The browser keeps entry and correction text, and
+  // only if it accepted it; a typed prior-year balance is never kept and never saved by the lock.
+  const parts = [];
+  if (kept && kept.typed && kept.stored) parts.push('What you had typed in the entry or correction form is kept on this device. It comes back when the same account signs in and opens the same year.');
+  if (kept && kept.typed && !kept.stored) parts.push('What you had typed in the entry or correction form could not be kept on this device (the browser refused to store it), so it has to be entered again. If you had already pressed Save, look for the transaction in the list before entering it again.');
+  if (kept && kept.balance) parts.push('The prior-year balance you typed was not saved and is not kept. Enter it again in Settings.');
+  return { text, detail: parts.join(' ') || null };
+}
+/** What can honestly be said about unfinished work at the moment the page locks. Read before the year is closed. */
+function recoverySummary() {
+  const typed = Boolean((state.entryCtl && state.entryCtl.hasUnsavedEdits) || (state.editCtl && state.editCtl.hasUnsavedEdits));
+  let stored = false;
+  if (typed && state.owner === true && state.draftStored === true && state.drafts) {
+    const rec = state.drafts.read();                     // read back: a record that is really there, not an assumption
+    stored = Boolean(rec && (rec.entry || rec.pending || rec.correction));
+  }
+  return { typed, stored, balance: Boolean(state.settingsDirty) };
+}
+/** Runs once per lock, synchronously: the page may be on its way out. */
+function onGateLocked(reason) {
+  const kept = recoverySummary();
+  closeYear();
+  try { app.lockDone = Promise.resolve(app.auth.lock()).catch(() => {}); } catch { app.lockDone = null; }
+  if (app.signingIn) return;             // "Use another account": the page is leaving for Microsoft
+  showSignIn(lockNotice(reason, kept));
+}
+
+// ---- sign-in, year picker and the other screens shown instead of a ledger -------------------------
+function showGate(...nodes) {
+  const gate = $('#gate');
+  gate.replaceChildren(...nodes.filter(Boolean));
+  gate.hidden = false;
+  $('#ledger-root').hidden = true;
+}
+function setYearHeader(year) {
+  const shown = year !== null && year !== undefined;
+  $('#year-label').textContent = shown ? yearLabel(year) : '';
+  $('#year-line').hidden = !shown;
+  document.title = shown ? `${yearLabel(year)} · ${CONFIG.siteName}` : CONFIG.siteName;
+}
+const noticeBox = (notice, id) => (notice ? h('div', { className: 'notice', id, role: 'status' }, notice.text, notice.detail ? h('p', { className: 'small' }, notice.detail) : null) : null);
+function redirectNotice(redirect) {
+  if (!redirect) return null;
+  if (redirect.error) {
+    return redirect.error.cancelled
+      ? { text: 'The sign-in was cancelled. Nothing was opened.' }
+      : { text: 'The Microsoft sign-in did not finish, so nothing was opened. Try again. If it keeps failing, tell the treasurer and quote the details below.', detail: [redirect.error.code, redirect.error.message].filter(Boolean).join(' · ') };
+  }
+  return redirect.attempted ? { text: 'That sign-in link was no longer valid. Sign in again.' } : null;   // an old or repeated callback address
+}
+function showSignIn(notice) {
+  setYearHeader(null);
+  showGate(h('section', { className: 'card gate', id: 'signin' },
+    noticeBox(notice, 'signin-notice'),
+    h('h2', {}, 'Sign in'),
+    h('p', { className: 'center' }, 'Use your TPAHA Microsoft account to open the treasurer records.'),
+    h('div', { className: 'gate-actions' },
+      h('button', { type: 'button', className: 'btn btn-primary btn-lg', id: 'btn-signin', onClick: startSignIn }, 'Sign in with Microsoft')),
+    h('p', { className: 'small muted center', style: 'margin-top:1rem' }, `You are asked to sign in each time this page is opened. It locks when you leave it, and after ${idleMinutes()} minutes without activity.`)));
+}
+const signInFailed = e => ({ text: 'The Microsoft sign-in could not be started. Check the connection and try again.', detail: String((e && (e.errorCode || e.message)) || e).slice(0, 200) });
+async function startSignIn() {
+  if (app.signingIn) return;
+  app.signingIn = true;
+  const b = $('#btn-signin');
+  if (b) { b.disabled = true; b.textContent = 'Opening the Microsoft sign-in…'; }
+  try {
+    if (app.lockDone) await app.lockDone;
+    await app.auth.signIn();              // leaves the page; Microsoft returns to the site root, which is this page
+  } catch (e) {
+    app.signingIn = false;
+    showSignIn(signInFailed(e));
+  }
+}
+/** "Use another account": forget this tab's sign-in, then a fresh Microsoft login. Other Microsoft 365 tabs are not affected. */
+async function useAnotherAccount() {
+  if (app.signingIn) return;
+  app.signingIn = true;
+  setYearHeader(null);
+  showGate(h('section', { className: 'card gate' }, h('h2', {}, 'Opening the Microsoft sign-in…')));
+  if (!app.gate.lock('account')) onGateLocked('account');     // already locked: still close and forget
+  try {
+    if (app.lockDone) await app.lockDone;
+    await app.auth.signIn();
+  } catch (e) {
+    app.signingIn = false;
+    showSignIn(signInFailed(e));
+  }
+}
+function showYearPicker() {
+  if (!app.gate.check()) return;
+  setYearHeader(null);
+  const years = listYears(app.config);
+  const account = app.gate.account;
+  showGate(h('section', { className: 'card gate', id: 'year-picker' },
+    h('h2', {}, 'Choose a financial year'),
+    years.length
+      ? h('div', { className: 'year-list' }, years.map(y => h('button', { type: 'button', className: 'year-option', dataset: { year: String(y.year) }, disabled: !y.available, onClick: () => openYear(y.year) },
+        h('span', {}, y.label), h('span', { className: 'note' }, y.available ? 'Open' : y.note))))
+      : h('p', {}, 'No financial year is set up for this site. Tell the person who publishes the site.'),
+    h('p', { className: 'small muted center', id: 'picker-account' }, `Signed in as ${account.name} (${account.username})`)));
+}
+/** The chosen year cannot be opened at all (disabled, unknown, not fully or ambiguously configured). Nothing was requested. */
+function showYearUnavailable(reason, year) {
+  const t = describeYearUnavailable(reason, year);
+  setYearHeader(null);
+  showGate(h('section', { className: 'card gate', id: 'year-unavailable', role: 'alert' },
+    h('h2', {}, t.title),
+    h('p', {}, t.reason),
+    h('p', { className: 'small' }, t.scope),
+    h('p', { className: 'small muted' }, t.detail),
+    h('div', { className: 'gate-actions' },
+      h('button', { type: 'button', className: 'btn btn-primary', id: 'btn-choose-year', onClick: () => showYearPicker() }, 'Choose a year'))));
+}
+/**
+ * The workbook of the chosen year could not be read, or is not that year's workbook. Says why, closes the year
+ * (nothing of it stays on screen), and offers: try again here, go back to the years, or another account.
+ * It opens nothing else.
+ */
+function showAccessError(err) {
+  const year = state.year;
+  const name = state.workbook && state.workbook.name;
+  const failure = state.wb && state.wb.yearFailure;
+  const t = failure ? describeYearMismatch(failure, year, name) : describeAccessFailure(err, name);
+  closeYear();
+  showGate(h('section', { className: 'card gate', id: 'access-error', role: 'alert' },
+    h('h2', {}, t.title),
+    h('p', {}, t.reason),
+    h('p', { className: 'small' }, t.scope),
+    h('p', { className: 'small muted' }, t.detail),
+    h('div', { className: 'gate-actions' },
+      h('button', { type: 'button', className: 'btn btn-primary', id: 'btn-retry', onClick: () => openYear(year) }, 'Try again'),
+      h('button', { type: 'button', className: 'btn', id: 'btn-choose-year', onClick: () => showYearPicker() }, 'Choose a year'),
+      h('button', { type: 'button', className: 'btn', id: 'btn-another-account', onClick: useAnotherAccount }, 'Use another account'))));
+}
+
+// ---- opening and closing a year -----------------------------------------------------------------
+async function openYear(year) {
+  if (!app.gate.check()) return;
+  if (state.session && !state.session.closed) closeYear();
+  const account = app.gate.account;
+  const who = { tenantId: app.auth.tenantId || account.tenantId || 'tenant', homeAccountId: account.homeAccountId || account.username, app: 'ledger' };
+  // The year table decides, and only it: a disabled, unknown or ambiguous year opens nothing, and there is no
+  // other workbook to fall back to. A copy this device remembered from the old picker is ignored and forgotten.
+  const pick = startupWorkbook({ config: app.config, year, storage: localStorage, who });
+  if (!pick.workbook) { showYearUnavailable(pick.reason, pick.year === null ? year : pick.year); return; }
+  state = freshState();
+  const opened = state;
+  const session = { year: pick.year, closed: false, token: null, inflight: 0, waiting: [], canWrite: () => !session.closed && opened.owner === true && Boolean(opened.tabGuard && opened.tabGuard.primary) };
+  Object.assign(state, { session, year: pick.year, workbook: pick.workbook, who });
+  if (pick.replaced) state.startupNotice = `This device had remembered "${pick.replaced.name || 'another workbook'}". That choice has been cleared: the page opens only ${pick.workbook.name || 'the configured workbook'} for ${yearLabel(pick.year)}.`;
+  if (app.env) app.env.applyInjectedFailure(pick.year);
+  state.client = new ExcelClient({ getToken: sessionToken(session), driveId: pick.workbook.driveId, itemId: pick.workbook.itemId, fetchImpl: sessionFetch(session, graphSend()), log: logRequest });
+  state.wb = new LedgerWorkbook(state.client, { expectedYear: pick.year });   // checks the workbook's own year on every session, before anything else
+  setYearHeader(null);
+  showGate(h('section', { className: 'card gate', id: 'opening', role: 'status' },
+    h('h2', {}, `Opening ${yearLabel(pick.year)}…`),
+    h('p', { className: 'center muted' }, 'Checking that the workbook is the one for this year, then reading it.')));
+  // Recovery records are scoped by tenant + account + workbook: another account, or another year's workbook, never sees them.
+  const ids = { tenantId: who.tenantId, homeAccountId: who.homeAccountId, workbookId: workbookKey(pick.workbook) };
+  // Ownership is enforced where the records are stored, not only in the page: until the tab guard has said this
+  // is the writer's tab, and for good in a second tab, these stores read and change nothing.
+  const mine = state;
+  const owned = { canWrite: () => session.canWrite() };
+  state.drafts = new DraftStore(localStorage, draftKey({ ...ids, schema: 3 }), owned);
+  state.incidents = new IncidentStore(localStorage, incidentKey(ids), owned);
   const recorded = state.incidents.read();
-  if (recorded) state.wb.restoreIncident(recorded);                    // a reload does not forget an unresolved change
-  state.reportFmt = new ReportFormattingStore(localStorage, reportFormattingKey(ids));
+  if (recorded) state.wb.restoreIncident(recorded);                    // a lock or reload does not forget an unresolved change
+  state.reportFmt = new ReportFormattingStore(localStorage, reportFormattingKey(ids), owned);
   state.reportFmtRec = state.reportFmt.read();                         // shown on the next render; never run on its own
-  state.tabGuard = createTabGuard();
-  const tab = await state.tabGuard.start();
+  // The writer's place is an exclusive lock held for as long as this year stays open (save/tab-guard.js). The
+  // browser answers at once; no answer from another tab is waited for, and none is needed.
+  const guard = createTabGuard();
+  state.tabGuard = guard;
+  const tab = await guard.start();
+  if (session.closed) { guard.stop(); return; }
   state.secondaryTab = !tab.primary;
+  state.lockUnsupported = Boolean(tab.unsupported);
+  state.owner = tab.primary === true;
+  mountLedger();
+  if (!(await reload())) { if (!session.closed) showAccessError(state.loadError); return; }
+  if (session.closed) return;
+  state.shown = true;
+  $('#gate').replaceChildren();
+  $('#gate').hidden = true;
+  $('#ledger-root').hidden = false;
+  setYearHeader(pick.year);
+  if (state.startupNotice) toast(state.startupNotice, 'info');
+  // Unfinished work is restored, and an unconfirmed save checked, only in the writer's tab. A second tab that
+  // did either would rewrite the writer's record as a side effect.
+  if (state.owner) restoreDraft();
+}
+/** A fresh copy of the ledger markup for this year, wired to this year's state. It stays hidden until the first verified read. */
+function mountLedger() {
+  $('#ledger-root').replaceChildren($('#ledger-template').content.cloneNode(true));
   showPilotBanner();
   buildEntryForm();
   buildSearch();
   buildEditDialog();
   buildSettings();
   setupTabs($('#tabs'), id => { state.tab = id; renderTab(); });
-  installUnloadGuard(hasUnsaved);
-  window.__tpahaHasUnsaved = hasUnsaved;
-  window.__tpahaRequestSignOut = requestSignOut;
-  window.__tpahaSecondaryTab = () => state.secondaryTab;
-  window.__tpahaBusy = isBusy;
+  state.uninstallUnload = installUnloadGuard(hasUnsaved);
   $('#btn-refresh').addEventListener('click', () => reload('Refreshed from the workbook'));
-  if (!(await reload())) { showAccessError(state.loadError); return; }
-  if (state.startupNotice) toast(state.startupNotice, 'info');
-  restoreDraft();
+  applyReadOnly();
 }
-
-/** The configured workbook could not be read at start-up: say why, offer a retry, and open nothing else. */
-function showAccessError(err) {
-  const t = describeAccessFailure(err, state.workbook && state.workbook.name);
-  $('#tabs').hidden = true;
-  $('#main').replaceChildren(h('section', { className: 'card gate', id: 'access-error', role: 'alert' },
-    h('h2', {}, t.title),
-    h('p', {}, t.reason),
-    h('p', { className: 'small' }, t.scope),
-    h('p', { className: 'small muted' }, t.detail),
-    h('div', { className: 'row-end', style: 'justify-content:center' },
-      h('button', { type: 'button', className: 'btn btn-primary', id: 'btn-retry', onClick: () => location.reload() }, 'Try again'),
-      state.mode === 'connected' ? h('button', { type: 'button', className: 'btn', id: 'btn-access-signout', onClick: requestSignOut }, 'Sign out') : null)));
+/**
+ * A second tab of the same browser is a read-only view. Every control that would write to the workbook, or
+ * would change what the writer's tab keeps for recovery, is switched off here; the list, the search, Refresh and
+ * the reports keep working. The stores refuse as well (canWrite), so this is not the only barrier.
+ */
+function applyReadOnly() {
+  if (!state.secondaryTab) return;
+  for (const sel of ['#entry-form', '#edit-form', '#settings-form']) {
+    const form = document.querySelector(sel);
+    if (form) for (const el of form.elements) el.disabled = true;
+  }
+  for (const el of document.querySelectorAll('#txn-table .btn-edit, #txn-table .btn-delete, #halt-banner button, #report-banner button')) el.disabled = true;
 }
-/** No workbook is pinned in config.js on this deployment: a configuration problem, not something a member can fix here. */
-function showConfigError() {
-  $('#tabs').hidden = true;
-  $('#main').replaceChildren(h('section', { className: 'card gate', id: 'access-error', role: 'alert' },
-    h('h2', {}, 'No workbook is configured for this site'),
-    h('p', {}, 'The treasurer workbook is set in the site configuration, not chosen on the page. Tell the person who publishes the site. Nothing was opened and nothing was written.')));
+/**
+ * Ends the opened year: its requests stop, its late answers are dropped, its Excel session is released when
+ * that is still possible, and everything it put on the screen is removed, including open dialogs, messages and
+ * the request log. What the browser keeps for recovery (drafts, unconfirmed saves, incidents, report
+ * reminders) is NOT touched here.
+ */
+function closeYear() {
+  const session = state.session;
+  if (session && !session.closed) {
+    // A change still on its way to the workbook keeps its Excel session: closing it underneath could turn a save
+    // that was about to land into one that did not. That session then ends by itself after a few idle minutes,
+    // and the unconfirmed save is checked, by reading, the next time this year is opened.
+    const writing = isBusy() || Boolean(state.entryCtl && state.entryCtl.state === 'saving') || Boolean(state.editCtl && state.editCtl.state === 'saving') || state.settingsSaving;
+    if (!writing) releaseExcelSession(state.client, session);
+    session.closed = true;
+  }
+  // The closed year is no longer the writer, from this line on: nothing it still has running can store, change
+  // or clear a recovery record, or send a change. The lock itself is kept until its last request has been
+  // answered, so no other tab becomes the writer while a save of this one is still on its way.
+  state.owner = false;
+  if (state.uninstallUnload) state.uninstallUnload();
+  if (state.tabGuard) state.tabGuard.stop({ after: session ? requestsAnswered(session) : null });
+  for (const d of document.querySelectorAll('dialog')) {
+    try { if (d.open) d.close(); } catch { /* ignore */ }
+    if (!d.closest('#ledger-root')) setTimeout(() => d.remove(), 0);
+  }
+  const root = $('#ledger-root');
+  root.replaceChildren();
+  root.hidden = true;
+  const toasts = document.getElementById('toasts');
+  if (toasts) toasts.replaceChildren();
+  requestLog.length = 0;
+  if (requestLogUrl) { try { URL.revokeObjectURL(requestLogUrl); } catch { /* ignore */ } requestLogUrl = null; }
+  document.body.classList.remove('busy');
+  if (app.mode === 'connected') hideBanner();                 // it named the workbook and the account
+  state = freshState();
+  setYearHeader(null);
+  try { if (location.hash) history.replaceState(null, '', location.pathname); } catch { /* ignore */ }
+}
+/** "Change year" in the header: back to the picker without another sign-in. Never while something is being written. */
+async function changeYear() {
+  if (!app.gate.check()) return;
+  const session = state.session;
+  if (!session || session.closed) { showYearPicker(); return; }
+  const saving = () => isBusy() || state.settingsSaving || Boolean(state.entryCtl && state.entryCtl.state === 'saving') || Boolean(state.editCtl && state.editCtl.state === 'saving');
+  if (saving()) { toast('A change is still being saved or checked. Wait for it to finish, then change the year.', 'error'); return; }
+  if (hasUnsaved()) {
+    const label = yearLabel(state.year);
+    const unconfirmed = Boolean((state.entryCtl && state.entryCtl.pending) || (state.editCtl && state.editCtl.pending));
+    const parts = [`You have unfinished edits in ${label} that are not in the workbook.`];
+    if (unconfirmed) parts.push('One save was sent but never confirmed, so it may or may not be in the workbook. It is kept with this year and checked (reading only) the next time you open it; it is not sent again by itself and is not carried into another year.');
+    parts.push(`What you typed in the entry or correction form is kept on this device for ${label} and comes back when you open it again.`);
+    if (state.settingsDirty) parts.push('A prior-year balance you typed and did not save is not kept.');
+    parts.push(`Leave ${label}?`);
+    const ok = await confirmDialog(parts.join(' '), { okLabel: 'Change year', title: 'Unfinished edits' });
+    if (!ok) return;
+    if (state.session !== session || session.closed || !app.gate.check()) return;
+    if (saving()) { toast('A change is still being saved or checked. Wait for it to finish, then change the year.', 'error'); return; }
+  }
+  closeYear();
+  showYearPicker();
 }
 
 function showBanner(text) { const b = $('#mode-banner'); b.textContent = text; b.hidden = false; }
+function hideBanner() { const b = $('#mode-banner'); b.textContent = ''; b.hidden = true; }
 function showPilotBanner() {
   const b = $('#pilot-banner');
   const parts = [];
   if (CONFIG.pilot && CONFIG.pilot.writerModel === 'single') parts.push(CONFIG.pilot.note || 'Pilot: one designated writer at a time.');
-  if (state.secondaryTab) parts.push('TPAHA Books is already open in another tab of this browser. This tab will not save anything: close it, or use the other tab.');
+  if (state.lockUnsupported) parts.push('This browser cannot make sure that only one tab writes to the workbook, so this page is read-only here: it shows the records, but it will not save anything and does not keep what is typed. To add or correct entries, use an up-to-date browser (a current Chrome, Edge, Firefox or Safari).');
+  else if (state.secondaryTab) parts.push('TPAHA Treasurer is already open in another tab of this browser, so this tab is read-only: it shows the records, but it will not save anything and does not keep what is typed. Use the other tab. To write from this tab instead, close the other tab, then press Change year and open the year again.');
   if (!parts.length) { b.hidden = true; return; }
   b.replaceChildren(...parts.map(p => h('div', {}, p)));
   b.classList.toggle('warn-tab', state.secondaryTab);
   b.hidden = false;
 }
-function ctx() { return { user: state.auth.account ? state.auth.account.username : (state.mode === 'test' ? 'test-user' : '') }; }
+function ctx() { return { user: app.gate && app.gate.account ? app.gate.account.username : '' }; }
 /** Everything not yet confirmed in the workbook: typed entries, typed corrections (dialog open or not), unconfirmed attempts, a typed balance. */
 function hasUnsaved() {
   return Boolean((state.entryCtl && state.entryCtl.hasUnsavedEdits) || (state.editCtl && state.editCtl.hasUnsavedEdits) || state.settingsDirty);
@@ -152,7 +517,7 @@ function hasUnsaved() {
 /** Writes are refused from a second tab of the same browser (pilot writer model). */
 function tabAllowed() {
   if (!state.secondaryTab) return true;
-  toast('This tab does not save: TPAHA Books is open in another tab of this browser. Use that tab.', 'error');
+  toast(state.lockUnsupported ? 'This page does not save: this browser cannot make sure that only one tab writes. Use an up-to-date browser.' : 'This tab does not save: TPAHA Treasurer is open in another tab of this browser. Use that tab.', 'error');
   return false;
 }
 /**
@@ -160,29 +525,33 @@ function tabAllowed() {
  * or repair is running, a second one is refused here, and the adapter itself queues anything that slips
  * through so that every operation reads fresh row positions before any positional request.
  */
-let busyCount = 0;
-function isBusy() { return busyCount > 0 || Boolean(state.wb && state.wb.busy); }
+function isBusy() { return state.busyCount > 0 || Boolean(state.wb && state.wb.busy); }
 function writeAllowed() {
   if (!tabAllowed()) return false;
   if (isBusy()) { toast('Another change is still being saved or checked. Wait for it to finish, then try again.', 'error'); return false; }
   return true;
 }
 async function withBusy(fn) {
-  busyCount += 1;
+  const mine = state;                                    // the year this operation belongs to
+  mine.busyCount += 1;
   renderBusy();
-  try { return await fn(); } finally { busyCount -= 1; renderBusy(); }
+  try { return await fn(); } finally { mine.busyCount -= 1; if (mine === state) renderBusy(); }
 }
 function renderBusy() {
-  const b = busyCount > 0;
+  const b = state.busyCount > 0;
   document.body.classList.toggle('busy', b);
   for (const el of document.querySelectorAll('#txn-table .btn-delete, #halt-banner .btn-repair, #btn-save-settings')) el.disabled = b;
+  applyReadOnly();
 }
 /** Before the first Correct or Delete of a session: the member confirms nobody else is writing (pilot rule). */
 async function confirmSoleWriter() {
   if (!CONFIG.pilot || CONFIG.pilot.writerModel !== 'single') return true;
-  try { if (sessionStorage.getItem(WRITER_ACK_KEY) === '1') return true; } catch { /* ask */ }
+  const mine = state;
+  if (mine.writerAck) return true;
+  if (app.env && app.env.writerAcknowledged()) return true;      // test mode only: older tests skip the question
   const ok = await confirmDialog('Pilot rule: one writer at a time. Is anyone else using this workbook right now: another member on this page, another device or tab, Excel, or the old script buttons? Corrections and deletes move rows, and two people changing rows at the same moment can affect the wrong row. Continue only if you are the only one writing.', { okLabel: 'I am the only one writing', title: 'One writer at a time' });
-  if (ok) { try { sessionStorage.setItem(WRITER_ACK_KEY, '1'); } catch { /* ignore */ } }
+  if (mine !== state || !mine.session || mine.session.closed) return false;   // the year was closed while the question was open
+  if (ok) mine.writerAck = true;
   return ok;
 }
 
@@ -195,22 +564,23 @@ function expectedDuplicateIdentities() {
   return [...ids];
 }
 async function reload(message) {
+  const session = state.session;
+  if (!session || session.closed || !app.gate.check()) return false;
   try {
     state.loadError = null;
-    $('#sync-status').firstElementChild.textContent = state.workbook.name || '';
     const snap = await state.wb.load({ expectedDuplicates: expectedDuplicateIdentities() });   // never lifts a pause; may add one (duplicate copies found)
+    if (session.closed) return false;
     state.snapshot = snap;
     state.monthCache.clear();
     state.annualCache = null;
-    $('#year').textContent = String(snap.year);
-    document.title = `Treasurer Ledger ${snap.year} · ${CONFIG.siteName}`;
-    if (state.mode === 'connected') {
+    if (app.mode === 'connected') {
       const when = snap.meta && snap.meta.lastModifiedDateTime ? new Date(snap.meta.lastModifiedDateTime).toLocaleString() : 'unknown';
-      showBanner(`Connected to ${snap.meta && snap.meta.name ? snap.meta.name : state.workbook.name} · last changed ${when} · ${state.auth.account.username}`);
+      showBanner(`Connected to ${snap.meta && snap.meta.name ? snap.meta.name : state.workbook.name} · last changed ${when} · ${app.gate.account ? app.gate.account.username : ''}`);
       if (snap.meta && snap.meta.name) state.workbook.name = snap.meta.name;
     }
     for (const n of snap.notices || []) toast(n, 'info');
     if (state.wb.halted) { persistIncident(); await checkResolution({ quiet: true }); }
+    if (session.closed) return false;
     renderIncident();
     renderReportBanner();
     fillCategories(field($('#entry-form'), 'category'), field($('#entry-form'), 'type').value);
@@ -220,8 +590,11 @@ async function reload(message) {
     if (message) toast(message);
     return true;
   } catch (e) {
+    if (session.closed) return false;
     console.error(e);
     state.loadError = e;
+    if (!state.shown) return false;                                   // a year being opened: the screen that replaces it explains
+    if (state.wb.yearFailure) { showAccessError(e); return false; }   // the workbook behind this year is no longer this year's: stop
     toast(`Could not read the workbook: ${e.message}`, 'error');
     $('#list-summary').textContent = `Could not read the workbook: ${e.message}`;
     return false;
@@ -276,14 +649,18 @@ function saveStateText(c) {
 // ---- drafts (entry + correction, with their unconfirmed operations) ----------------------
 /** The single persisted record for both forms; each part is kept or dropped on its own (T4). Never cleared from one form's success path. */
 function persistDraft() {
+  if (!state.drafts || !state.owner) return;             // a read-only view never touches the writer's record
   const e = state.entryCtl, c = state.editCtl;
   const rec = combineDrafts({
     entry: e ? { draft: e.draft, state: e.state, pending: e.pending } : null,
     correction: c && state.editingRef ? { ref: state.editingRef, draft: c.draft, pending: c.pending, hasUnsavedEdits: c.hasUnsavedEdits } : null,
   });
-  if (!rec) { state.drafts.clear(); return; }
-  try { state.drafts.write(rec); }
-  catch (err) { if (err instanceof DraftStorageError && !state.draftWarned) { state.draftWarned = true; toast(err.message, 'error'); } }
+  if (!rec) { state.drafts.clear(); state.draftStored = null; return; }
+  try { state.draftStored = state.drafts.write(rec) === true; }
+  catch (err) {
+    state.draftStored = false;                           // the lock screen must not promise this text back
+    if (err instanceof DraftStorageError && !state.draftWarned) { state.draftWarned = true; toast(err.message, 'error'); }
+  }
 }
 function restoreDraft() {
   const d = state.drafts.read();
@@ -334,7 +711,7 @@ function buildEntryForm() {
     onChange: c => {
       stateEl.dataset.state = c.state;
       stateEl.textContent = saveStateText(c);
-      submit.disabled = c.state === 'saving' || c.state === 'idle' || c.state === 'saved';
+      submit.disabled = state.secondaryTab || c.state === 'saving' || c.state === 'idle' || c.state === 'saved';
       submit.textContent = c.state === 'saving' ? (c.phase === 'checking' ? 'Checking…' : 'Saving…') : (c.incomplete ? 'Finish saving' : 'Save to workbook');
       actions.replaceChildren();
       if (c.state === 'failed') {
@@ -344,7 +721,12 @@ function buildEntryForm() {
       persistDraft();
     },
   });
-  field(form, 'date').value = todayIso();
+  // Dates belong to the opened year: the picker is limited to it, and today is offered only when it falls inside it.
+  const today = todayIso();
+  const dateInput = field(form, 'date');
+  dateInput.min = `${state.year}-01-01`;
+  dateInput.max = `${state.year}-12-31`;
+  dateInput.value = today.startsWith(`${state.year}-`) ? today : '';
   field(form, 'type').addEventListener('change', () => fillCategories(field(form, 'category'), field(form, 'type').value));
   form.addEventListener('input', () => {
     const v = formValues(form);
@@ -355,7 +737,7 @@ function buildEntryForm() {
     e.preventDefault();
     if (!writeAllowed()) return;
     const v = formValues(form);
-    const check = validateEntry({ year: state.snapshot ? state.snapshot.year : new Date().getFullYear() }, v);
+    const check = validateEntry({ year: state.year }, v);
     showErrors(form, check.ok ? {} : check.errors);
     if (!check.ok) return;
     if (!same(v, state.entryCtl.draft)) state.entryCtl.edit(v);   // an unchanged form is not a new edit
@@ -429,8 +811,9 @@ function renderList() {
     h('td', {}, `#${t.id}`),
     h('td', { className: 'row', style: 'gap:.3rem;flex-wrap:nowrap' },
       h('button', { type: 'button', className: 'btn btn-sm btn-edit', onClick: async () => { if (tabAllowed() && await confirmSoleWriter()) openEdit(t); } }, 'Correct'),
-      h('button', { type: 'button', className: 'btn btn-sm btn-danger btn-delete', disabled: busyCount > 0, onClick: () => deleteTxn(t) }, 'Delete')))));
+      h('button', { type: 'button', className: 'btn btn-sm btn-danger btn-delete', disabled: state.busyCount > 0, onClick: () => deleteTxn(t) }, 'Delete')))));
   $('#list-summary').textContent = state.snapshot ? `${rows.length} of ${state.snapshot.transactions.length} transactions shown · read ${new Date(state.snapshot.loadedAt).toLocaleTimeString()}` : '';
+  applyReadOnly();
 }
 
 function conflictDialog(err, { onReload }) {
@@ -468,7 +851,7 @@ async function deleteTxn(t) {
 
 // ---- incidents (unresolved changes): paused until verified -------------------------------------
 function persistIncident() {
-  if (!state.incidents) return;
+  if (!state.incidents || !state.owner) return;          // a read-only view never writes or clears the writer's record
   const rec = state.wb.incident;
   if (!rec) { state.incidents.clear(); return; }
   if (!state.incidents.write(rec)) toast('This browser could not keep the record of the unresolved change (storage full or blocked). It stays paused on this page; note the details before closing.', 'error');
@@ -491,7 +874,7 @@ async function checkResolution({ quiet = false } = {}) {
   } catch (e) { toast(`Could not check the workbook: ${e.message}`, 'error'); return null; }
 }
 function dismissIncident() {
-  if (state.wb.halted) return;
+  if (state.wb.halted || !state.owner) return;
   state.wb.incident = null;
   state.incidents.clear();
   state.repaired.clear();
@@ -557,6 +940,7 @@ function renderIncident() {
     paused ? h('p', { className: 'small' }, 'Nothing is repaired automatically. A repair happens only when you press one of the buttons above and confirm. Refresh and reloading the page keep this pause; it ends only when the checks above pass, or when nothing can be checked and you confirm you compared the workbook with Excel\'s version history.') : null,
     h('div', { className: 'row' }, actions));
   b.hidden = false;
+  applyReadOnly();
 }
 async function acknowledgeIncident() {
   const ok = await confirmDialog('Mark this as resolved? Do this only after comparing the transaction table with Excel\'s version history and fixing anything missing. The app could not verify it from the table alone.', { okLabel: 'Mark as resolved', danger: true, title: 'Acknowledge' });
@@ -652,6 +1036,7 @@ function renderReportBanner() {
     h('p', { className: 'small' }, `${what} Your transactions are not touched by this: finishing writes to the helper table and the monthly sheets only, never to the transaction table, so it cannot add or remove a transaction however many times it runs.`),
     h('div', { className: 'row' }, h('button', { type: 'button', className: 'btn btn-primary btn-finish-report', onClick: finishReportFormatting }, 'Finish report formatting')));
   b.hidden = false;
+  applyReadOnly();
 }
 async function finishReportFormatting() {
   if (!state.reportFmtRec || !writeAllowed()) return;
@@ -682,7 +1067,7 @@ function buildEditDialog() {
     onChange: c => {
       stateEl.dataset.state = c.state;
       stateEl.textContent = saveStateText(c);
-      $('#btn-edit-save').disabled = c.state === 'saving';
+      $('#btn-edit-save').disabled = state.secondaryTab || c.state === 'saving';
       $('#btn-edit-save').textContent = c.incomplete ? 'Finish saving' : 'Save to workbook';
       actions.replaceChildren();
       if (c.state === 'conflict') actions.append(h('button', { type: 'button', className: 'btn btn-reload', onClick: reloadEditedRecord }, 'Reload record'));
@@ -693,13 +1078,15 @@ function buildEditDialog() {
       persistDraft();
     },
   });
+  field(form, 'date').min = `${state.year}-01-01`;
+  field(form, 'date').max = `${state.year}-12-31`;
   field(form, 'type').addEventListener('change', () => fillCategories(field(form, 'category'), field(form, 'type').value));
   form.addEventListener('input', () => { const v = formValues(form); if (!same(v, state.editCtl.draft)) state.editCtl.edit(v); });
   form.addEventListener('submit', async e => {
     e.preventDefault();
     if (!writeAllowed()) return;
     const v = formValues(form);
-    const check = validateEntry({ year: state.snapshot.year }, v);
+    const check = validateEntry({ year: state.year }, v);
     showErrors(form, check.ok ? {} : check.errors);
     if (!check.ok) return;
     if (!same(v, state.editCtl.draft)) state.editCtl.edit(v);
@@ -870,6 +1257,7 @@ async function renderMonths() {
     m.truncated ? h('p', { className: 'warn small' }, 'The workbook sheet shows at most 30 transactions for a month; more exist in the transaction table.') : null,
     h('div', { className: 'table-wrap cards' }, table),
     h('h3', { style: 'margin-top:1rem' }, 'BANK RECONCILIATION'), recon,
+    openingBlankNote(),
   ].filter(Boolean));   // replaceChildren would render a null as the text "null"
 }
 /** Compares the year totals and balances on the workbook's annual sheet with the same figures computed from the transaction table. */
@@ -907,7 +1295,8 @@ async function renderAnnual() {
     h('div', { className: 'table-wrap' }, h('table', { id: 'annual-table' },
       h('thead', {}, h('tr', {}, ...a.header.map((x, i) => h('th', { className: i ? 'num' : '' }, String(x))))),
       h('tbody', {}, ...tableRows.map(r => { const key = keyFor(String(r[0])); return h('tr', { className: key ? 'subtotal' : '' }, h('th', { scope: 'row' }, String(r[0])), ...r.slice(1, 13).map(v => h('td', { className: 'num' }, money(v))), h('td', { className: 'num', dataset: key ? { cell: key } : {} }, money(r[13]))); })))),
-    h('dl', { className: 'kv recon' }, ...balances.flatMap(r => [h('dt', {}, String(r[0])), h('dd', { dataset: { cell: /Opening/.test(String(r[0])) ? 'opening' : 'closing' } }, money(r[1]))])));
+    h('dl', { className: 'kv recon' }, ...balances.flatMap(r => [h('dt', {}, String(r[0])), h('dd', { dataset: { cell: /Opening/.test(String(r[0])) ? 'opening' : 'closing' } }, money(r[1]))])),
+    ...[openingBlankNote()].filter(Boolean));
 }
 function renderTab() {
   if (!state.snapshot) return;
@@ -921,7 +1310,9 @@ function buildSettings() {
   const form = $('#settings-form'), stateEl = $('#settings-state'), btn = $('#btn-save-settings');
   const input = field(form, 'priorYearBalance');
   const setState = (s, text) => { stateEl.dataset.state = s; stateEl.textContent = text; };
-  form.addEventListener('input', () => { state.settingsDirty = true; setState('unsaved', state.settingsSaving ? 'Saving the previous value… what you typed since is unsaved' : 'Unsaved changes'); });
+  // A typed balance is never kept as a draft and never saved by itself: say so while it is on screen (review 2026-12-13, section 3).
+  const UNSAVED_BALANCE = `Unsaved changes. A balance you type is not kept: if the page locks (${idleMinutes()} minutes without activity), is closed or is left before you press Save to workbook, it has to be entered again.`;
+  form.addEventListener('input', () => { state.settingsDirty = true; setState('unsaved', state.settingsSaving ? 'Saving the previous value… what you typed since is unsaved and is not kept if the page locks or is left.' : UNSAVED_BALANCE); });
   form.addEventListener('submit', async e => {
     e.preventDefault();
     if (!writeAllowed()) return;
@@ -944,7 +1335,6 @@ function buildSettings() {
       btn.disabled = false;
     }
   });
-  $('#btn-signout').addEventListener('click', requestSignOut);
   $('#btn-copy-log').addEventListener('click', async () => {
     const text = requestLogText();
     if (!text) { toast('No requests have been made yet.', 'info'); return; }
@@ -983,36 +1373,45 @@ function showRequestLog(show) {
   btn.textContent = 'Hide request log';
   btn.setAttribute('aria-expanded', 'true');
 }
+// A blank balance cell is not a confirmed zero. The page says which it is and never fills the cell in by itself.
+const OPENING_BLANK = 'The prior-year balance has not been entered in this workbook yet, so the opening balance is counted as $0.00 for now.';
+const openingBlankNote = () => (state.snapshot && state.snapshot.priorYearBalanceBlank ? h('p', { className: 'small warn', dataset: { note: 'opening-blank' } }, `${OPENING_BLANK} The treasurer enters the approved figure in Settings.`) : null);
 function renderSettings() {
   const form = $('#settings-form');
-  if (!state.settingsDirty) field(form, 'priorYearBalance').value = state.snapshot.priorYearBalance.toFixed(2);
-  $('#account-info').textContent = state.auth.account ? `Signed in as ${state.auth.account.name} (${state.auth.account.username})` : 'Test mode: no Microsoft account is signed in.';
+  const isBlank = Boolean(state.snapshot.priorYearBalanceBlank);
+  const input = field(form, 'priorYearBalance');
+  if (!state.settingsDirty) input.value = isBlank ? '' : state.snapshot.priorYearBalance.toFixed(2);
+  input.placeholder = isBlank ? 'not entered yet' : '';
+  const note = $('#balance-note');
+  note.textContent = isBlank ? `${OPENING_BLANK} A blank cell is not the same as a confirmed $0.00: enter the approved closing balance of the year before here once it is final, or type 0 only if it really is zero. Nothing is filled in automatically.` : '';
+  note.hidden = !isBlank;
+  const account = app.gate.account;
+  $('#account-info').textContent = account ? `Signed in as ${account.name} (${account.username})${app.mode === 'test' ? ' · test mode: a made-up account, not a Microsoft sign-in' : ''}` : '';
+  $('#lock-info').textContent = `This page asks for your Microsoft sign-in each time it is opened. It locks when you leave it, and after ${idleMinutes()} minutes without activity. Locking ends this page's access only: you stay signed in to Microsoft 365 in other tabs and apps, and other tabs stay open. To work as someone else, close this tab and open the page again.`;
   renderWorkbookInfo();
 }
 function renderWorkbookInfo() {
   const info = $('#workbook-info');
   const m = (state.snapshot && state.snapshot.meta) || {};
   info.replaceChildren(h('dl', { className: 'kv' },
+    h('dt', {}, 'Financial year'), h('dd', {}, yearLabel(state.year)),
     h('dt', {}, 'Workbook'), h('dd', {}, m.name || state.workbook.name || ''),
     h('dt', {}, 'Last changed'), h('dd', {}, m.lastModifiedDateTime ? new Date(m.lastModifiedDateTime).toLocaleString() : ''),
-    h('dt', {}, 'Where'), h('dd', {}, state.mode === 'test' ? 'In-memory sample (test mode)' : 'The club workbook set in the site configuration; the same for every member and device'),
+    h('dt', {}, 'Where'), h('dd', {}, app.mode === 'test' ? 'In-memory sample (test mode)' : 'The club workbook set for this year in the site configuration; the same for every member and device'),
     h('dt', {}, 'Read'), h('dd', {}, state.snapshot ? new Date(state.snapshot.loadedAt).toLocaleTimeString() : ''),
     h('dt', {}, 'Writer model'), h('dd', {}, CONFIG.pilot && CONFIG.pilot.writerModel === 'single' ? 'Pilot: one designated writer at a time; simultaneous editing is not supported.' : 'not set')));
 }
 
-async function requestSignOut() {
-  if (hasUnsaved()) {
-    const ok = await confirmDialog('You have unsaved changes that are not in the workbook. Sign out anyway and lose them?', { okLabel: 'Sign out anyway', danger: true });
-    if (!ok) return 'cancelled';
-  }
-  if (state.wb && state.wb.halted) {
-    const ok = await confirmDialog('An unresolved change is still paused for this workbook. Its record stays in this browser for the next sign-in. Sign out anyway?', { okLabel: 'Sign out', danger: true });
-    if (!ok) return 'cancelled';
-  }
-  clearDraftsForAccount(localStorage, state.who);
-  if (state.auth.account) await state.auth.signOut();
-  else location.reload();
-  return 'signed-out';
+/** The page could not start at all (the sign-in library or a script did not load): say so, show nothing else. */
+function showStartError(e) {
+  console.error(e);
+  try {
+    setYearHeader(null);
+    showGate(h('section', { className: 'card gate', id: 'start-error', role: 'alert' },
+      h('h2', {}, 'TPAHA Treasurer could not start'),
+      h('p', {}, 'Part of the page did not load. Check the connection, then reload. Nothing was opened and nothing was written.'),
+      h('p', { className: 'small muted' }, String((e && e.message) || e).slice(0, 200)),
+      h('div', { className: 'gate-actions' }, h('button', { type: 'button', className: 'btn btn-primary', id: 'btn-reload', onClick: () => location.reload() }, 'Reload'))));
+  } catch { /* the document itself is not there */ }
 }
-
-main().catch(e => { console.error(e); toast(e.message || String(e), 'error'); });
+main().catch(showStartError);

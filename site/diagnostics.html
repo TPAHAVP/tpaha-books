@@ -19,7 +19,7 @@
   </section>
   <section class="card">
     <h2>2. Identify the workbook <button type="button" id="btn-find" class="btn btn-sm btn-primary">Find</button></h2>
-    <p class="small muted">Lists .xlsx files named like the configured search term in your OneDrive, plus files shared with you. Confirm the exact name, folder and last-changed time before choosing.</p>
+    <p class="small muted">Lists .xlsx files named like the workbooks listed in config.js (every listed year, enabled or not) in your OneDrive, plus files shared with you. Nothing is chosen for you. Confirm the exact name, folder and last-changed time before choosing.</p>
     <div id="candidate-host" class="table-wrap"></div>
     <div id="workbook-info" class="small" style="margin-top:.5rem"></div>
   </section>
@@ -48,6 +48,6 @@
   <p class="small muted">TPAHA Books <span id="app-version"></span></p>
 </main>
 <script src="vendor/msal-browser.min.js"></script>
-<script type="module" src="js/diagnostics.js"></script>
+<script src="js/upgrade.js" data-release="2026.12.15" data-modules="js/diagnostics.js"></script>
 </body>
 </html>

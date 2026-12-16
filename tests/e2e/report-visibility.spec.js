@@ -1,11 +1,13 @@
 // Monthly report row visibility (docs/workbook-mapping.md §8): a transaction saved from the website must not
 // land in a row that Excel still hides. Test mode, synthetic data only.
 import { test, expect } from '@playwright/test';
+import { enter } from './helpers.js';
 
-const ACK = () => { try { sessionStorage.setItem('tpaha:writer-ack', '1'); } catch { /* ignore */ } };
+const ACK = () => { try { sessionStorage.setItem('tpaha:test-writer-ack', '1'); } catch { /* ignore */ } };
 const open = async page => {
   await page.addInitScript(ACK);
   await page.goto('/ledger.html');
+  await enter(page);
   await expect(page.locator('#mode-banner')).toContainText('Test mode');
   await expect(page.locator('#txn-table tbody tr[data-id]')).toHaveCount(12);
 };
@@ -85,6 +87,8 @@ test('when the formatting fails: the transaction is saved, the message says so, 
   await expect(page.locator('#halt-banner')).toBeHidden();              // formatting is cosmetic; saving is not paused
 
   await page.reload();
+
+  await enter(page);
   await expect(page.locator('#txn-table tbody tr[data-id="14"]')).toHaveCount(1);
   await expect(page.locator('#report-banner')).toBeVisible();           // the unfinished work survived
   await expect(page.locator('#report-banner')).toContainText('September');
@@ -131,6 +135,8 @@ test('W2: reloading after the transaction lands but before the formatting return
   await expect.poll(() => rowsNamed(page, 'Interrupted before formatting')).toBe(1);   // the transaction has landed
 
   await page.reload();                                                  // the operation never returned
+
+  await enter(page);
   await expect(page.locator('#txn-table tbody tr[data-id="14"]')).toHaveCount(1);
   await expect(page.locator('#report-banner')).toBeVisible();
   await expect(page.locator('#report-banner')).toContainText('interrupted');
@@ -195,6 +201,7 @@ test('W2b: a conflicting operation in a month that is already outstanding leaves
   await page.click('dialog.conflict .btn-reload');
   await expect(page.locator('#report-banner')).toContainText('September');
   await page.reload();
+  await enter(page);
   await expect(page.locator('#txn-table tbody tr[data-id="14"]')).toHaveCount(1);
   await expect(page.locator('#report-banner')).toBeVisible();                          // it survived the reload too
   await expect(page.locator('#report-banner')).toContainText('September');
@@ -222,6 +229,7 @@ test('W2b: a conflicting correction across months releases only the month it bro
   await expect(page.locator('#report-banner')).toContainText('September');             // the older reminder is untouched
   await expect(page.locator('#report-banner')).not.toContainText('October');           // and October, which it reserved and never wrote, is gone
   await page.reload();
+  await enter(page);
   await expect(page.locator('#report-banner')).toContainText('September');
   await expect(page.locator('#report-banner')).not.toContainText('October');
 });

@@ -205,8 +205,21 @@ const pendingReportFormatting = (vis, message) => (vis.ok ? null : { pending: tr
 
 // ---- adapter -----------------------------------------------------------------------------------
 export class LedgerWorkbook {
-  constructor(client, { tableName = 'LOG_Table', sortedTableName = 'LOG_Sorted_Table', listsTableName = 'LISTS_Categories', log } = {}) {
+  /**
+   * `expectedYear` ties this adapter to one financial year. When it is given, the workbook's own year cell
+   * (ConfigHidden!A1) must equal it: on every session the client opens, before that session serves a read or
+   * carries a write, and again in load() before any record is read. A different year stops the client; nothing
+   * is ever written to make the two agree. Dates outside that year are refused before any request. Without it
+   * (the Diagnostics page inspecting a file) the year is whatever the workbook says.
+   */
+  constructor(client, { tableName = 'LOG_Table', sortedTableName = 'LOG_Sorted_Table', listsTableName = 'LISTS_Categories', log, expectedYear = null } = {}) {
     this.client = client;
+    this.expectedYear = expectedYear === null || expectedYear === undefined ? null : Number(expectedYear);
+    this.yearFailure = null;      // { step, expected, found } once the workbook's own year was refused
+    if (this.expectedYear !== null) {
+      if (!Number.isInteger(this.expectedYear) || this.expectedYear < 2000) throw new Error('expectedYear must be a four-digit year.');
+      client.sessionCheck = async read => { this._assertYear((await read(client.rangePath('ConfigHidden', 'A1'))).values[0][0]); };
+    }
     this.table = tableName;
     this.sortedTable = sortedTableName;
     this.listsTable = listsTableName;
@@ -217,6 +230,25 @@ export class LedgerWorkbook {
     this._chain = Promise.resolve();   // operation queue: one complete operation at a time (T1)
     this._pending = 0;
     this._selfTestRunning = false;
+  }
+
+  /** The year the workbook says it is for; throws (and stops the client) when that is not the chosen year. */
+  _assertYear(found) {
+    const year = Number(found);
+    if (found === '' || found === null || found === undefined || !Number.isInteger(year) || year < 2000) {
+      if (this.expectedYear !== null) this.yearFailure = { step: 'year', expected: this.expectedYear, found: null };
+      throw Object.assign(new VerificationError('year', `ConfigHidden!A1 should hold the workbook year, found "${found ?? ''}".`), { stopClient: this.expectedYear !== null });
+    }
+    if (this.expectedYear !== null && year !== this.expectedYear) {
+      this.yearFailure = { step: 'year-mismatch', expected: this.expectedYear, found: year };
+      throw Object.assign(new VerificationError('year-mismatch', `This workbook says it is for ${year}, but it was opened as ${this.expectedYear} Financials. Nothing was read from it beyond that check, and nothing was written.`, { expected: this.expectedYear, found: year }), { stopClient: true });
+    }
+    return year;
+  }
+  /** A transaction of this ledger is dated inside its year. Checked before any request. */
+  _requireDateInYear(iso) {
+    if (this.expectedYear === null) return;
+    if (Number(String(iso ?? '').trim().slice(0, 4)) !== this.expectedYear) throw new VerificationError('date-year', `The date must fall within ${this.expectedYear}: this ledger is open for ${this.expectedYear} Financials.`);
   }
 
   /** The unresolved incident, or null. Every write is refused while it is set. */
@@ -251,8 +283,7 @@ export class LedgerWorkbook {
   async _load({ expectedDuplicates = [] } = {}) {
     const meta = await this.client.getItemMeta().catch(() => ({}));
     const yearRange = await this.client.getRange('ConfigHidden', 'A1');
-    const year = Number(yearRange.values[0][0]);
-    if (!Number.isInteger(year) || year < 2000) throw new VerificationError('year', `ConfigHidden!A1 should hold the workbook year, found "${yearRange.values[0][0]}".`);
+    const year = this._assertYear(yearRange.values[0][0]);      // before any record is read
     this.year = year;
     const prior = await this.client.getRange('ENTRY', 'B23');
     const lists = await this.client.getTableBody(this.listsTable);
@@ -272,7 +303,11 @@ export class LedgerWorkbook {
     for (const k of new Set(log.txns.map(identityOf))) { const id = Number(k.split('|')[0]); numbers.set(id, (numbers.get(id) || 0) + 1); }
     const dupNumbers = [...numbers.entries()].filter(([, n]) => n > 1).map(([id]) => id);
     if (dupNumbers.length) notices.push(`Transaction numbers used more than once in the workbook: ${dupNumbers.map(n => `#${n}`).join(', ')}. The app tells them apart by their timestamps; the treasurer may want to renumber them in Excel.`);
-    return { year, priorYearBalance: num(prior.values[0][0]), categories, transactions: log.txns, nextId: nextIdFrom(log.txns), meta, loadedAt: new Date().toISOString(), sortedStale: this.sortedStale, incident: this.halted, notices, pendingDuplicates: allDup.filter(k => expectedDuplicates.includes(k)) };
+    // A blank balance cell is not a confirmed zero. Reports count from zero either way, as the workbook's own
+    // formulas do, but the page must be able to say that no opening balance has been entered yet.
+    const priorRaw = prior.values[0][0];
+    const priorYearBalanceBlank = priorRaw === '' || priorRaw === null || priorRaw === undefined;
+    return { year, priorYearBalance: num(priorRaw), priorYearBalanceBlank, categories, transactions: log.txns, nextId: nextIdFrom(log.txns), meta, loadedAt: new Date().toISOString(), sortedStale: this.sortedStale, incident: this.halted, notices, pendingDuplicates: allDup.filter(k => expectedDuplicates.includes(k)) };
   }
 
   // ---- incidents ------------------------------------------------------------------------------
@@ -413,6 +448,7 @@ export class LedgerWorkbook {
     this._guard();
     if (!marker || typeof marker !== 'string') throw new Error('An operation id (marker) is required for every add.');
     const values = entryToRow(entry, marker);
+    this._requireDateInYear(entry.date);
     let log = await this._readLog();
     const existing = this._markerRow(log, marker, values);
     if (existing) return this._finishAppend(log, existing, true);
@@ -449,6 +485,7 @@ export class LedgerWorkbook {
   async _completeAppend(marker, entry) {
     this._guard();
     const values = entryToRow(entry, marker);
+    this._requireDateInYear(entry.date);
     const log = await this._readLog();
     const existing = this._markerRow(log, marker, values);
     if (!existing) return null;
@@ -538,6 +575,7 @@ export class LedgerWorkbook {
   /** Correct a transaction: append the corrected copy (same id and timestamp), then delete the old copy with the checked delete. */
   async _updateTransaction(ref, changes) {
     this._guard();
+    if (changes && 'date' in changes) this._requireDateInYear(changes.date);
     const log = await this._readLog();
     const cur = this._locate(log, ref);
     const merged = mergeChanges(cur, changes);
@@ -823,7 +861,9 @@ export class LedgerWorkbook {
   }
   async _setPriorYearBalance(value, expectedCurrent) {
     this._guard();
-    const v = Math.round(Number(String(value).replace(/[$,\s]/g, '')) * 100) / 100;
+    const typed = String(value ?? '').replace(/[$,\s]/g, '');
+    if (typed === '') throw new Error('Enter an amount. An empty field is not saved as $0.00; type 0 if the balance is zero.');
+    const v = Math.round(Number(typed) * 100) / 100;
     if (!Number.isFinite(v)) throw new Error('Enter a valid amount.');
     const cur = num((await this.client.getRange('ENTRY', 'B23')).values[0][0]);
     if (toCents(cur) !== toCents(expectedCurrent)) throw new ConflictError('changed', { expected: expectedCurrent, current: cur, message: `The prior-year balance in the workbook is now ${cur}, not ${expectedCurrent}.` });

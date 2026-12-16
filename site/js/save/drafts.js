@@ -13,24 +13,34 @@ export function draftKey({ tenantId, homeAccountId, workbookId, schema = 1 }) {
   return `tpaha:draft:v${Number(schema)}:${seg(tenantId)}:${seg(homeAccountId)}:${seg(workbookId)}`;
 }
 
+/**
+ * `canWrite` says whether this view owns the record. It is asked at every call. A view that does not own it (a
+ * second tab of the same browser, which is read-only) can read the writer's record and nothing else: it cannot
+ * write it, clear it, or remove a record it fails to parse. The record carries the writer's unconfirmed
+ * operation marker, and losing that marker is how one save becomes two rows (review 2026-12-13, section 1).
+ */
 export class DraftStore {
-  constructor(storage, key) {
+  constructor(storage, key, { canWrite = () => true } = {}) {
     this.storage = storage;
     this.key = key;
+    this.canWrite = canWrite;
   }
   read() {
     let raw = null;
     try { raw = this.storage.getItem(this.key); } catch { return null; }
     if (raw === null || raw === undefined) return null;
     try { return JSON.parse(raw); }
-    catch { try { this.storage.removeItem(this.key); } catch { /* ignore */ } return null; }
+    catch { if (this.canWrite()) { try { this.storage.removeItem(this.key); } catch { /* ignore */ } } return null; }
   }
+  /** True when the record was stored; false when this view does not own it (nothing was touched). Throws when the browser refuses. */
   write(obj) {
+    if (!this.canWrite()) return false;
     const payload = JSON.stringify({ ...obj, savedAt: new Date().toISOString() });
     try { this.storage.setItem(this.key, payload); }
     catch (e) { throw new DraftStorageError('Your unsaved changes could not be kept in this browser (storage is full or blocked). They are still on screen; save them to the workbook now.', e); }
+    return true;
   }
-  clear() { try { this.storage.removeItem(this.key); } catch { /* ignore */ } }
+  clear() { if (!this.canWrite()) return; try { this.storage.removeItem(this.key); } catch { /* ignore */ } }
 }
 
 /**

@@ -1,7 +1,7 @@
 {
-  "name": "TPAHA Books",
-  "short_name": "TPAHA",
-  "description": "TPAHA Treasurer Ledger and Winter Storage planner",
+  "name": "TPAHA Treasurer",
+  "short_name": "Treasurer",
+  "description": "TPAHA treasurer ledger: sign in, choose a financial year, enter and review transactions",
   "start_url": "./index.html",
   "scope": "./",
   "display": "standalone",

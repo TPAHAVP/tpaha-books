@@ -1,11 +1,13 @@
 // Regression tests for the Checkpoint 1 review findings (R3, R6) and the re-review findings (S1–S4), asserting the SAFE outcomes.
 // Test mode keeps the in-memory workbook in sessionStorage, so a page.reload() sees the same workbook state, as the real one would.
 import { test, expect } from '@playwright/test';
+import { enter } from './helpers.js';
 
-const ACK = () => { try { sessionStorage.setItem('tpaha:writer-ack', '1'); } catch { /* ignore */ } };
+const ACK = () => { try { sessionStorage.setItem('tpaha:test-writer-ack', '1'); } catch { /* ignore */ } };
 const open = async (page, { ack = true } = {}) => {
   if (ack) await page.addInitScript(ACK);
   await page.goto('/ledger.html');
+  await enter(page);
   await expect(page.locator('#mode-banner')).toContainText('Test mode');
   await expect(page.locator('#txn-table tbody tr[data-id]')).toHaveCount(12);
 };
@@ -76,6 +78,7 @@ test('S2: a newer draft survives a reload when the older attempt had landed: sta
   await expect(page.locator('#save-state')).toHaveAttribute('data-state', 'failed');
   await page.fill('#entry-form [name=description]', 'Later unsaved version');
   await page.reload();
+  await enter(page);
   await expect(page.locator('#txn-table tbody tr[data-id="14"]')).toHaveCount(1);    // the landed row survived the reload, as in the real workbook
   await expect(page.locator('#entry-form [name=description]')).toHaveValue('Later unsaved version');
   await expect(page.locator('#save-state')).toContainText(/in the workbook as #14/);
@@ -110,6 +113,7 @@ test('S4: an unconfirmed correction survives a reload: the dialog reopens, check
   await page.click('#btn-edit-save');
   await expect(page.locator('#edit-state')).toHaveAttribute('data-state', 'failed');
   await page.reload();
+  await enter(page);
   await expect(page.locator('#edit-dialog')).toBeVisible();
   await expect(page.locator('#edit-title')).toContainText('#2');
   await expect(page.locator('#edit-form [name=description]')).toHaveValue('Corrected once');
@@ -188,6 +192,7 @@ test('S1/S4: a misdirected delete names the row and pauses saving; Refresh and a
   await expect(page.locator('#halt-banner')).toBeVisible();
   await expect(page.locator('#halt-banner')).toContainText('paused');
   await page.reload();                                                               // S4: nor does a page reload
+  await enter(page);
   await expect(page.locator('#halt-banner')).toBeVisible();
   await expect(page.locator('#halt-banner')).toContainText('paused');
   await expect(page.locator('#txn-table tbody tr[data-id="8"]')).toHaveCount(0);
@@ -244,10 +249,25 @@ test('pilot writer model: a second tab of the same browser is told it will not s
   await open(page);
   const second = await context.newPage();
   await second.goto('/ledger.html');
+  await enter(second);
   await expect(second.locator('#pilot-banner')).toContainText(/another tab/);
   expect(await second.evaluate(() => window.__tpahaSecondaryTab())).toBe(true);
-  await fillEntry(second, { description: 'from the second tab' });
-  await second.click('#btn-submit');
+  // Its form is read-only (review 2026-12-13, section 1), so nothing can be typed or pressed there…
+  await expect(second.locator('#entry-form [name=description]')).toBeDisabled();
+  await expect(second.locator('#btn-submit')).toBeDisabled();
+  // …and a submit forced past the disabled fields is still refused by the handler.
+  await second.evaluate(() => {
+    const form = document.querySelector('#entry-form');
+    for (const el of form.elements) el.disabled = false;
+    form.elements.date.value = '2026-09-06';
+    form.elements.type.value = 'Deposit';
+    form.elements.type.dispatchEvent(new Event('change', { bubbles: true }));
+    form.elements.category.value = 'Membership';
+    form.elements.amount.value = '12.34';
+    form.elements.description.value = 'from the second tab';
+    form.dispatchEvent(new Event('input', { bubbles: true }));
+    form.requestSubmit();
+  });
   await expect(second.locator('.toast').last()).toContainText(/another tab/);
   expect(await countRows(second, 'from the second tab')).toBe(0);
   expect(await page.evaluate(() => window.__tpahaSecondaryTab())).toBe(false);

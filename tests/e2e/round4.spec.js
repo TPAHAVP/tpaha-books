@@ -2,11 +2,13 @@
 // version that was actually saved, and reloading a record must never discard typed text without asking.
 // Test mode, synthetic data only. Nothing here touches Microsoft 365.
 import { test, expect } from '@playwright/test';
+import { enter } from './helpers.js';
 
-const ACK = () => { try { sessionStorage.setItem('tpaha:writer-ack', '1'); } catch { /* ignore */ } };
+const ACK = () => { try { sessionStorage.setItem('tpaha:test-writer-ack', '1'); } catch { /* ignore */ } };
 const open = async page => {
   await page.addInitScript(ACK);
   await page.goto('/ledger.html');
+  await enter(page);
   await expect(page.locator('#mode-banner')).toContainText('Test mode');
   await expect(page.locator('#txn-table tbody tr[data-id]')).toHaveCount(12);
 };
@@ -48,6 +50,8 @@ test('U1: text typed while a correction saves is stored with the SAVED row as it
   expect((await copiesOf2(page))[0][6]).toBe('First correction saved');
 
   await page.reload();
+
+  await enter(page);
   await expect(page.locator('#edit-dialog')).toBeVisible();
   await expect(page.locator('#edit-form [name=description]')).toHaveValue('Newer correction awaiting save');
   await expect(page.locator('#edit-state')).toHaveAttribute('data-state', 'unsaved');
@@ -83,6 +87,8 @@ test('U1: an unconfirmed correction that landed is finished after a reload, and 
   expect((await persistedCorrection(page)).marker).toBeTruthy();
 
   await page.reload();
+
+  await enter(page);
   await expect(page.locator('#edit-dialog')).toBeVisible();
   await expect(page.locator('#edit-form [name=description]')).toHaveValue('Newer text after the unconfirmed attempt');
   await expect(page.locator('#edit-state')).toContainText(/removal of the old copy/);

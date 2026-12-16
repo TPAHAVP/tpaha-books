@@ -1,9 +1,11 @@
 // Treasurer Ledger screen on the in-memory sample workbook (TEST MODE). Nothing here touches Microsoft 365.
 import { test, expect } from '@playwright/test';
+import { enter } from './helpers.js';
 
 const open = async page => {
-  await page.addInitScript(() => { try { sessionStorage.setItem('tpaha:writer-ack', '1'); } catch { /* ignore */ } });   // pilot rule acknowledged once per session
+  await page.addInitScript(() => { try { sessionStorage.setItem('tpaha:test-writer-ack', '1'); } catch { /* ignore */ } });   // pilot rule acknowledged once per session
   await page.goto('/ledger.html');
+  await enter(page);
   await expect(page.locator('#mode-banner')).toContainText('Test mode');
   await expect(page.locator('#txn-table tbody tr[data-id]')).toHaveCount(12);
 };
@@ -18,7 +20,10 @@ const fillEntry = async (page, over = {}) => {
 
 test('shows the workbook identity, the records, and the test-mode banner', async ({ page }) => {
   await open(page);
-  await expect(page.locator('#workbook-name')).toContainText('TPAHA_2026 (1).xlsx');
+  await expect(page.locator('#year-label')).toHaveText('2026 Financials');
+  await page.click('[data-tab="settings"]');
+  await expect(page.locator('#workbook-info')).toContainText('TPAHA_2026 (1).xlsx');
+  await page.click('[data-tab="entry"]');
   await expect(page.locator('#txn-table tbody tr[data-id="13"]')).toContainText('Sample membership 2');
   await expect(page.locator('#save-state')).toHaveAttribute('data-state', 'idle');
 });
@@ -123,15 +128,15 @@ test('correcting a record saves only that row and verifies it', async ({ page })
   await expect(page.locator('#txn-table tbody tr[data-id="2"]')).toContainText('$81.00');
 });
 
-test('unsaved edits block sign-out until confirmed, and are reported to the unload guard', async ({ page }) => {
+test('unsaved edits are reported to the unload guard, and the page has no sign-out that could discard them', async ({ page }) => {
   await open(page);
   await page.fill('#entry-form [name=description]', 'half typed');
   expect(await page.evaluate(() => window.__tpahaHasUnsaved())).toBe(true);
-  await page.evaluate(() => { window.__tpahaRequestSignOut(); });   // not awaited: it waits for the dialog
-  await expect(page.locator('dialog.confirm')).toContainText('unsaved');
-  await page.click('dialog.confirm .btn:not(.btn-danger):not(.btn-primary)');
+  expect(await page.evaluate(() => typeof window.__tpahaRequestSignOut)).toBe('undefined');
+  await page.click('[data-tab="settings"]');
+  await expect(page.locator('#btn-signout')).toHaveCount(0);
+  await page.click('[data-tab="entry"]');
   await expect(page.locator('#entry-form [name=description]')).toHaveValue('half typed');
-  expect(page.url()).toContain('ledger.html');
 });
 
 test('prior-year balance is verified before writing and the workbook figures follow', async ({ page }) => {

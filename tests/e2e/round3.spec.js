@@ -1,10 +1,12 @@
 // Regression tests for the round-3 review findings (T1–T4), asserting the SAFE outcomes. Test mode, synthetic data only.
 import { test, expect } from '@playwright/test';
+import { enter } from './helpers.js';
 
-const ACK = () => { try { sessionStorage.setItem('tpaha:writer-ack', '1'); } catch { /* ignore */ } };
+const ACK = () => { try { sessionStorage.setItem('tpaha:test-writer-ack', '1'); } catch { /* ignore */ } };
 const open = async page => {
   await page.addInitScript(ACK);
   await page.goto('/ledger.html');
+  await enter(page);
   await expect(page.locator('#mode-banner')).toContainText('Test mode');
   await expect(page.locator('#txn-table tbody tr[data-id]')).toHaveCount(12);
 };
@@ -105,10 +107,25 @@ test('T2: with Diagnostics open first, the ledger in a second tab is the one tha
   const ledger = await context.newPage();
   await ledger.addInitScript(ACK);
   await ledger.goto('/ledger.html');
+  await enter(ledger);
   await expect(ledger.locator('#pilot-banner')).toContainText(/another tab/);
   expect(await ledger.evaluate(() => window.__tpahaSecondaryTab())).toBe(true);
-  await fillEntry(ledger, { description: 'from the second tab' });
-  await ledger.click('#btn-submit');
+  // The second tab is a read-only view (review 2026-12-13, section 1): its form is disabled, and a submit
+  // forced past the disabled fields is still refused by the handler.
+  await expect(ledger.locator('#entry-form [name=description]')).toBeDisabled();
+  await expect(ledger.locator('#btn-submit')).toBeDisabled();
+  await ledger.evaluate(() => {
+    const form = document.querySelector('#entry-form');
+    for (const el of form.elements) el.disabled = false;
+    form.elements.date.value = '2026-09-06';
+    form.elements.type.value = 'Deposit';
+    form.elements.type.dispatchEvent(new Event('change', { bubbles: true }));
+    form.elements.category.value = 'Membership';
+    form.elements.amount.value = '12.34';
+    form.elements.description.value = 'from the second tab';
+    form.dispatchEvent(new Event('input', { bubbles: true }));
+    form.requestSubmit();
+  });
   await expect(ledger.locator('.toast').last()).toContainText(/another tab/);
   expect(await ledger.evaluate(() => window.__tpahaMock.table('LOG_Table').rows.filter(r => r[6] === 'from the second tab').length)).toBe(0);
   await page.click('#btn-find');
@@ -118,8 +135,8 @@ test('T2: with Diagnostics open first, the ledger in a second tab is the one tha
 });
 
 test('T3: with the wall clock frozen, two distinct identical Saves create two rows with distinct nine-digit operation ids, and a retried lost attempt still makes one row', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-09-07T12:00:00.000Z'));   // before the page opens: a clock set back months under an open page locks it
   await open(page);
-  await page.clock.setFixedTime(new Date('2026-09-07T12:00:00.000Z'));
   for (let i = 0; i < 2; i++) {
     await fillEntry(page, { description: 'Two legitimate identical deposits' });
     await page.click('#btn-submit');
@@ -162,6 +179,7 @@ test('T4: a correction typed while an entry is saving stays persisted after the 
   expect(after?.draft?.description).toBe('Separate correction must survive');       // the entry's success did not erase it
   expect(after?.ref?.id).toBe(2);
   await page.reload();
+  await enter(page);
   await expect(page.locator('#edit-dialog')).toBeVisible();
   await expect(page.locator('#edit-title')).toContainText('#2');
   await expect(page.locator('#edit-form [name=description]')).toHaveValue('Separate correction must survive');
@@ -195,6 +213,7 @@ test('T4: a pending (unconfirmed) correction survives a reload and a cancelled d
   await expect(page.locator('#edit-dialog')).toBeVisible();
   // Reload: the pending correction reopens, is checked read-only, and stays persisted through a cancelled discard.
   await page.reload();
+  await enter(page);
   await expect(page.locator('#edit-dialog')).toBeVisible();
   await expect(page.locator('#edit-state')).toContainText(/removal of the old copy/);
   expect((await persistedCorrection(page))?.marker).toBeTruthy();

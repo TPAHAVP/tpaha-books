@@ -37,6 +37,41 @@ export const SAMPLE_WORKBOOK = {
   expectedNextId: 14,
 };
 
+// A second, distinct workbook for the two-year tests: another year, other rows, another opening balance. It is
+// reachable in test mode only when a test switches 2027 on; the published configuration keeps 2027 disabled.
+const LOG_ROWS_2027 = [
+  ['', '', '', '', '', '', '', '', ''],
+  row(1, '2027-01-09T15:00:00.000Z', '2027-01-08', 'Deposit', 'Membership', 110, 'Sample 2027 membership'),
+  row(2, '2027-01-19T15:00:00.000Z', '2027-01-18', 'Withdrawal', 'MB Hydro', 90.5, 'Sample 2027 hydro'),
+  row(3, '2027-02-13T15:00:00.000Z', '2027-02-12', 'Deposit', 'Arena Storage', 400, 'Sample 2027 storage fee'),
+  row(4, '2027-03-03T15:00:00.000Z', '2027-03-02', 'Withdrawal', 'Bank Chgs', 9, 'Sample 2027 bank fee'),
+];
+export const SAMPLE_WORKBOOK_2027 = {
+  ...SAMPLE_WORKBOOK,
+  source: 'synthetic sample for 2027 (no real data)',
+  year: 2027,
+  priorYearBalance: 5340.5,
+  logRows: LOG_ROWS_2027,
+  logSortedRows: LOG_ROWS_2027.filter(r => r[2] !== '').slice().sort((a, b) => a[2] - b[2]),
+  expectedNextId: 5,
+};
+// The shape of a NEW year's workbook, as the finished 2027 file was read on 2026-12-15 (structure only, no
+// content): the year cell says 2027, each log table is a header plus one blank row, the prior-year balance cell
+// is blank, and the detail rows (4 to 33) of every month sheet are hidden. Test mode only, and only when a
+// test asks for it.
+export const SAMPLE_WORKBOOK_2027_CLEAN = {
+  ...SAMPLE_WORKBOOK,
+  source: 'synthetic: the shape of a clean 2027 workbook (no rows, blank balance)',
+  year: 2027,
+  priorYearBalance: '',
+  logRows: [['', '', '', '', '', '', '', '', '']],
+  logSortedRows: [['', '', '', '', '', '', '', '', '']],
+  hiddenDetailRows: true,
+  expectedNextId: 1,
+};
+//   2027 — January: Membership 110, MB Hydro 90.50, opening 5340.50, closing 5360.00
+//   2027 — Year: income 510.00, expenses 99.50, net 410.50, closing 5751.00
+
 // Handy expected figures for tests (computed by hand from the rows above):
 //   January: total 180.25, Membership 100, MB Hydro 80.25, opening 5000, closing 5019.75
 //   July: 3 rows, total 860, Misc Income 500, Grub Box 60, Misc Exp 300, net 260, opening 5061.75, closing 5321.75

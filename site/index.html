@@ -4,58 +4,172 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#39584C">
-<title>TPAHA Books</title>
+<title>TPAHA Treasurer</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
 <link rel="icon" href="icons/icon-192.png">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <link rel="stylesheet" href="css/app.css">
-<style>body { padding-bottom: 0; } .launcher p.lead { color: var(--muted); }</style>
 </head>
-<body>
-<header class="app-header"><h1>TPAHA Books</h1><div id="account-status" aria-live="polite"></div></header>
-<main>
-  <div class="launcher">
-    <p class="lead">The Pas Agricultural &amp; Horse Association tools. Works on phones, tablets and computers. Add this page to your home screen for one-tap access.</p>
-    <a class="app-link" href="ledger.html">
-      <h2>Treasurer Ledger</h2>
-      <p>Add, correct and delete transactions in the association's Excel workbook, and see its monthly sheets and annual summary.</p>
-    </a>
-    <a class="app-link" href="storage.html">
-      <h2>Winter Storage</h2>
-      <p>Arena storage map with fees and size checks, storage swap, reserve list, and the 11 x 17 printable sheet. Not yet connected to its workbook.</p>
-    </a>
-    <div id="signin-card"></div>
-    <p class="small"><a href="diagnostics.html">Diagnostics</a> · connection checks and the workbook self-test</p>
-    <p class="small muted">TPAHA Books <span id="app-version"></span></p>
+<!--
+  TPAHA Treasurer. index.html and ledger.html are the same file, byte for byte (npm run verify:config checks it):
+  the site root, the saved ledger.html address and the home-screen icon all open this one page.
+
+  Nothing of a ledger is in the document until a member has signed in and chosen a year. Everything below the
+  <template> line is inert markup: the page copies it into #ledger-root when a year is opened and removes it
+  again when the year is closed or the page locks.
+-->
+<body class="treasurer">
+<header class="app-header">
+  <h1>TPAHA Treasurer</h1>
+  <div id="year-line" class="year-line" hidden>
+    <strong id="year-label"></strong>
+    <button type="button" id="btn-change-year" class="btn btn-sm">Change year</button>
   </div>
+</header>
+<div id="mode-banner" class="banner" hidden></div>
+<div id="privacy-cover" class="privacy-cover" aria-hidden="true">TPAHA Treasurer</div>
+
+<main id="gate"><p id="boot-status" class="gate muted">Loading…</p></main>
+<div id="ledger-root" hidden></div>
+<noscript><p class="gate">TPAHA Treasurer needs JavaScript to sign in and open the workbook.</p></noscript>
+<p class="small muted app-foot">TPAHA Treasurer <span id="app-version"></span></p>
+
+<template id="ledger-template">
+<div id="pilot-banner" class="banner pilot" hidden></div>
+<div id="halt-banner" class="banner halt" role="alert" hidden></div>
+<div id="report-banner" class="banner report" role="status" hidden></div>
+<nav class="tabs" id="tabs" role="tablist">
+  <button type="button" role="tab" data-tab="entry">Entry</button>
+  <button type="button" role="tab" data-tab="months">Months</button>
+  <button type="button" role="tab" data-tab="annual">Annual</button>
+  <button type="button" role="tab" data-tab="settings">Settings</button>
+</nav>
+<main id="main">
+  <section id="tab-entry" role="tabpanel">
+    <div class="card">
+      <h2>Add a transaction</h2>
+      <form id="entry-form" novalidate autocomplete="off">
+        <div class="grid-form">
+          <label class="field">Transaction Date <input class="entry" type="date" name="date" required></label>
+          <label class="field">Transaction Type
+            <select class="entry" name="type" required>
+              <option value="">Choose a type</option>
+              <option value="Deposit">Deposit</option>
+              <option value="Withdrawal">Withdrawal</option>
+            </select></label>
+          <label class="field">Category <select class="entry" name="category" required><option value="">Choose a category</option></select></label>
+          <label class="field">Amount ($) <input class="entry" type="text" inputmode="decimal" name="amount" placeholder="0.00"></label>
+          <label class="field">Description <input class="entry" type="text" name="description" maxlength="200"></label>
+          <label class="field">Cheque # <input class="entry" type="text" inputmode="numeric" name="chequeNum"></label>
+          <label class="field">Notes <input class="entry" type="text" name="notes" maxlength="500"></label>
+        </div>
+        <div class="row" style="align-items:center">
+          <button type="submit" id="btn-submit" class="btn btn-primary btn-lg" disabled>Save to workbook</button>
+          <div id="save-actions" class="row"></div>
+        </div>
+        <div id="save-state" class="save-state" data-state="idle" aria-live="polite"></div>
+      </form>
+    </div>
+    <div class="card">
+      <h2>Transactions in the workbook <button type="button" id="btn-refresh" class="btn btn-sm">Refresh</button></h2>
+      <form id="search-form" novalidate class="row">
+        <label class="field">From <input type="date" name="from"></label>
+        <label class="field">To <input type="date" name="to"></label>
+        <label class="field">Search <input type="search" name="text" placeholder="description, cheque, amount"></label>
+      </form>
+      <p id="list-summary" class="small muted"></p>
+      <div class="table-wrap"><table id="txn-table"><thead></thead><tbody></tbody></table></div>
+    </div>
+  </section>
+
+  <section id="tab-months" role="tabpanel" hidden>
+    <div class="card">
+      <div id="month-chips" class="chips no-print"></div>
+      <p class="small"><span id="month-source" class="muted"></span> · <span id="month-check"></span></p>
+      <div id="month-view"></div>
+    </div>
+  </section>
+
+  <section id="tab-annual" role="tabpanel" hidden>
+    <div class="card">
+      <p class="small"><span class="muted">Workbook figures (Annual sheet)</span> · <span id="annual-check"></span></p>
+      <div id="annual-view"></div>
+    </div>
+  </section>
+
+  <section id="tab-settings" role="tabpanel" hidden>
+    <div class="card">
+      <h2>Prior-year balance</h2>
+      <p class="small muted">Stored in the workbook (ENTRY sheet). The January opening balance comes from it.</p>
+      <form id="settings-form" novalidate class="row" style="align-items:center">
+        <label class="field">Prior Year Balance ($) <input class="entry" type="text" inputmode="decimal" name="priorYearBalance"></label>
+        <button type="submit" id="btn-save-settings" class="btn btn-primary">Save to workbook</button>
+      </form>
+      <div id="settings-state" class="save-state" data-state="idle" aria-live="polite"></div>
+      <p id="balance-note" class="small warn" hidden></p>
+    </div>
+    <div class="card">
+      <h2>Workbook</h2>
+      <div id="workbook-info" class="small"></div>
+      <div class="row" style="margin-top:.5rem">
+        <button type="button" id="btn-copy-log" class="btn btn-sm" title="Every request this page made to Microsoft 365 for this year: method, path, status, timing, request id and error codes. No sign-in token, session id or record content.">Copy request log</button>
+        <button type="button" id="btn-show-log" class="btn btn-sm" aria-expanded="false" aria-controls="request-log-panel">Show request log</button>
+        <a class="btn btn-sm" href="diagnostics.html">Diagnostics</a>
+      </div>
+      <div id="request-log-panel" class="request-log" hidden>
+        <p class="small">This page's requests to Microsoft 365, oldest first. Select the text to copy it, or download it as a file. No sign-in token, session id or record content is included.</p>
+        <textarea id="request-log-text" class="request-log-text" readonly rows="10" spellcheck="false" aria-label="Request log"></textarea>
+        <div class="row" style="margin-top:.5rem">
+          <a id="btn-download-log" class="btn btn-sm" href="#" download="tpaha-request-log.txt">Download request log</a>
+        </div>
+      </div>
+    </div>
+    <div class="card" id="account-card">
+      <h2>Account</h2>
+      <p id="account-info" class="muted"></p>
+      <p id="lock-info" class="small muted"></p>
+    </div>
+    <div class="card" id="local-data-info">
+      <h2>Kept on this device</h2>
+      <p class="small">So that unfinished work is not lost, this browser keeps the following for your account and this year's workbook, and for nothing else:</p>
+      <ul class="small">
+        <li>what you typed in the entry form or a correction and have not saved, if the browser accepts it (it says so at once when it cannot);</li>
+        <li>a save that was sent but never confirmed. The next time you open this year it is checked by reading the workbook; it is never sent again by itself;</li>
+        <li>the record of an unresolved change, which keeps saving paused until it is resolved;</li>
+        <li>a reminder that monthly report formatting was left unfinished.</li>
+      </ul>
+      <p class="small">A prior-year balance you type is <strong>not</strong> kept. It is saved only when you press Save to workbook; if the page locks or is left first, enter it again.</p>
+      <p class="small">These stay when the page locks or closes. They are shown again only after the same account signs in and opens the same workbook. Transactions, reports and balances read from the workbook are not stored on this device, and your sign-in is kept only in this tab while it is open.</p>
+      <p class="small muted">Someone who can use this browser profile could read those notes with the browser's developer tools. On a shared computer, save or discard what you typed before you leave.</p>
+    </div>
+  </section>
 </main>
+
+<dialog id="edit-dialog">
+  <form id="edit-form" novalidate autocomplete="off" method="dialog">
+    <h2 id="edit-title">Correct transaction</h2>
+    <div class="grid-form">
+      <label class="field">Transaction Date <input class="entry" type="date" name="date"></label>
+      <label class="field">Transaction Type <select class="entry" name="type"><option value="Deposit">Deposit</option><option value="Withdrawal">Withdrawal</option></select></label>
+      <label class="field">Category <select class="entry" name="category"></select></label>
+      <label class="field">Amount ($) <input class="entry" type="text" inputmode="decimal" name="amount"></label>
+      <label class="field">Description <input class="entry" type="text" name="description" maxlength="200"></label>
+      <label class="field">Cheque # <input class="entry" type="text" inputmode="numeric" name="chequeNum"></label>
+      <label class="field">Notes <input class="entry" type="text" name="notes" maxlength="500"></label>
+    </div>
+    <div id="edit-state" class="save-state" data-state="idle" aria-live="polite"></div>
+    <div id="edit-actions" class="row"></div>
+    <div class="row-end">
+      <button type="button" class="btn" id="btn-edit-cancel">Cancel</button>
+      <button type="submit" class="btn btn-primary" id="btn-edit-save">Save to workbook</button>
+    </div>
+  </form>
+</dialog>
+</template>
+
 <script src="vendor/msal-browser.min.js"></script>
-<script type="module">
-  import { CONFIG } from './js/config.js';
-  import { initAuth } from './js/auth.js';
-  import { h } from './js/ui.js';
-  import './js/pwa.js';
-  document.getElementById('app-version').textContent = `v${CONFIG.appVersion}`;
-  const status = document.getElementById('account-status');
-  try {
-    const auth = await initAuth(CONFIG);
-    if (auth.mode === 'local') {
-      status.textContent = 'Test mode (sample data)';
-    } else if (auth.account) {
-      status.textContent = `Signed in as ${auth.account.name}`;
-      document.getElementById('signin-card').append(h('button', { type: 'button', className: 'btn', onClick: () => auth.signOut() }, 'Sign out'));
-    } else {
-      status.textContent = 'Not signed in';
-      document.getElementById('signin-card').append(h('div', { className: 'card' },
-        h('p', {}, 'Sign in with your TPAHA Microsoft account to open the shared data in OneDrive.'),
-        h('button', { type: 'button', className: 'btn btn-primary btn-lg', onClick: () => auth.signIn() }, 'Sign in with Microsoft')));
-    }
-  } catch (e) {
-    status.textContent = 'Sign-in unavailable';
-    console.error(e);
-  }
-</script>
+<script src="js/upgrade.js" data-release="2026.12.15" data-modules="js/pwa.js js/ledger/app.js"></script>
 </body>
 </html>

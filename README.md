@@ -7,8 +7,10 @@ Microsoft Graph, shows phone-friendly forms, and writes the member's intended ch
 same workbook when they press **Save**, confirming only after Microsoft accepted the write and the
 site read the result back.
 
-- **Treasurer Ledger** (`site/ledger.html`): add, correct and delete transactions in `LOG_Table`,
-  read the workbook's monthly sheets and annual summary, change the prior-year balance.
+- **TPAHA Treasurer** (`site/ledger.html`, and the identical `site/index.html`; every way in opens it):
+  sign in with Microsoft each time, choose a financial year, then add, correct and delete transactions in
+  `LOG_Table`, read the workbook's monthly sheets and annual summary, change the prior-year balance. The page
+  locks itself when it is left and after 15 minutes without activity.
   Status: built and tested against an in-memory replica of the workbook; **not yet verified against
   Microsoft 365** (see `IMPLEMENTATION_STATUS.md`).
 - **Winter Storage** (`site/storage.html`): the earlier screen, working on a copy kept in the browser.
@@ -57,6 +59,7 @@ Full mapping: `docs/workbook-mapping.md`. Design and plan: `docs/superpowers/`.
 | Administrator: hosting, Microsoft 365 app registration, restricting sign-in, first live test | `docs/setup-guide.md` |
 | The day of the first live test: prerequisites, the run, what to send back, when to stop | `docs/checkpoint-2-runbook.md` |
 | Board members: open, sign in, edit, Save, what the messages mean | `docs/member-guide.md` |
+| Treasurer and administrator: opening a new financial year (2027) | `docs/year-activation-checklist.md` |
 | Progress, what is verified, what is not, open questions | `IMPLEMENTATION_STATUS.md` |
 | Website action → workbook operation | `docs/workbook-mapping.md` |
 
@@ -91,5 +94,7 @@ Layout: `site/js/workbook/` (Graph Excel client, ledger adapter, mock, locator),
 (save states, drafts), `site/js/ledger/` (screen + verified formula model used for validation and
 cross-checks), `site/js/storage/` (storage screen, local copy), `tests/` (unit + Playwright).
 
-To release, change `appVersion` in `site/js/config.js` and push; GitHub Pages deploys `site/`
-through `.github/workflows/pages.yml`.
+To release, change `appVersion` in `site/js/config.js` and `data-release` in the four pages to the same value,
+copy `site/ledger.html` over `site/index.html` if it changed (they must stay identical), run the three test
+commands, and push; GitHub Pages deploys `site/` through `.github/workflows/pages.yml`.
+`node tools/screenshots.mjs` writes review screenshots of the Treasurer (test mode, sample data) to `data/review/`.

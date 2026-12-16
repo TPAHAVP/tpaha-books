@@ -28,6 +28,7 @@ const EXPECTED = {
     itemId: '01WV6K6T2HOQUUIGZNTRFZ7PF7IDDUKMEM',
   },
   firstPinnedVersion: '2026.11.03',   // appVersion of the release that pinned the workbook; later releases must be later
+  treasurerRelease: '2026.12.13',     // appVersion of the release that made the site the Treasurer (one way in, lock, year table)
 };
 const GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
@@ -87,22 +88,67 @@ const walk = dir => {
 walk('site');
 check('No client secret, certificate or private key anywhere in the published site', leaks.length === 0, leaks.join(', '));
 
-// One workbook for everyone. The published page opens the pinned club workbook; locally served pages (test mode)
-// get blank ids and the in-memory sample, so the automated tests never touch it.
-const L = live.workbooks.ledger;
-check('The ledger workbook is pinned to the club workbook by name', L.name === EXPECTED.ledger.name, L.name);
-check('The pinned drive id is the expected one', L.driveId === EXPECTED.ledger.driveId && /^b![A-Za-z0-9_-]{20,}$/.test(L.driveId));
-check('The pinned item id is the expected one', L.itemId === EXPECTED.ledger.itemId && /^[0-9A-Z]{20,}$/.test(L.itemId));
+// FINANCIAL YEARS. One table says which workbook each year opens. 2026 is the pinned club workbook, unchanged;
+// 2027 is listed but disabled and carries no ids. Locally served pages (test mode) get made-up ids and in-memory
+// samples, so the automated tests never touch a real file.
+const { resolveYear, listYears } = await import(new URL('../site/js/workbook/locate.js', import.meta.url).href);
+const years = live.years || [];
+const y26 = resolveYear(live, 2026);
+check('2026 is enabled and opens the pinned club workbook by name', y26.ok && y26.workbook.name === EXPECTED.ledger.name, y26.ok ? y26.workbook.name : y26.reason);
+check('The 2026 drive id is the expected one, unchanged', y26.ok && y26.workbook.driveId === EXPECTED.ledger.driveId && /^b![A-Za-z0-9_-]{20,}$/.test(y26.workbook.driveId));
+check('The 2026 item id is the expected one, unchanged', y26.ok && y26.workbook.itemId === EXPECTED.ledger.itemId && /^[0-9A-Z]{20,}$/.test(y26.workbook.itemId));
+const e27 = years.find(e => Number(e.year) === 2027);
+check('2027 is listed, disabled, and carries no drive or item id', Boolean(e27) && e27.enabled === false && e27.workbook.driveId === '' && e27.workbook.itemId === '', e27 ? `enabled=${e27.enabled}` : 'missing');
+check('2027 cannot be resolved to any workbook while disabled', resolveYear(live, 2027).ok === false && resolveYear(live, 2027).workbook === undefined, resolveYear(live, 2027).reason);
+check('Exactly the years 2026 and 2027 are offered, 2026 available and 2027 "Coming soon"', JSON.stringify(listYears(live).map(y => [y.year, y.available, y.note])) === JSON.stringify([[2026, true, ''], [2027, false, 'Coming soon']]), JSON.stringify(listYears(live).map(y => [y.year, y.available])));
+const yearNumbers = years.map(e => Number(e.year));
+const idPairs = years.filter(e => e.workbook && e.workbook.driveId && e.workbook.itemId).map(e => `${e.workbook.driveId}!${e.workbook.itemId}`);
+check('No year is listed twice and no two years share a workbook', new Set(yearNumbers).size === yearNumbers.length && new Set(idPairs).size === idPairs.length);
+check('An unknown year resolves to nothing (no fallback to another year)', resolveYear(live, 2031).ok === false && resolveYear(live, 2031).workbook === undefined && resolveYear(live, '').ok === false);
+check('Every enabled year is fully configured (name and both ids)', years.filter(e => e.enabled === true).every(e => resolveYear(live, e.year).ok));
+check('There is no second place that names a ledger workbook', live.workbooks.ledger === undefined);
 for (const host of ['localhost', '127.0.0.1']) {
   const c = await asServedFrom(host);
-  check(`Served from "${host}": no workbook pinned, the in-memory sample is used`, c.workbooks.ledger.driveId === '' && c.workbooks.ledger.itemId === '');
+  const ids = (c.years || []).map(e => `${e.workbook.driveId}|${e.workbook.itemId}`).join(' ');
+  check(`Served from "${host}": the year table carries no Microsoft file id (in-memory samples only)`, !ids.includes(EXPECTED.ledger.driveId) && !ids.includes(EXPECTED.ledger.itemId) && (c.years || []).every(e => e.workbook.driveId === '' || e.workbook.driveId === 'TEST'), ids);
+  check(`Served from "${host}": 2027 is disabled there too`, (c.years || []).some(e => Number(e.year) === 2027 && e.enabled === false));
 }
 check('The ledger page has no workbook picker', live.allowWorkbookPicker === false);
 check('The Winter Storage workbook stays unpinned (out of scope)', live.workbooks.storage.driveId === '' && live.workbooks.storage.itemId === '');
-const ledgerApp = readFileSync(join(root, 'site/js/ledger/app.js'), 'utf8');
+const read = rel => readFileSync(join(root, rel), 'utf8');
+const ledgerApp = read('site/js/ledger/app.js');
+const ledgerHtml = read('site/ledger.html');
 check('The ledger page neither searches OneDrive nor remembers a chosen workbook', !/findCandidates|rememberWorkbook|recallWorkbook\(/.test(ledgerApp) && ledgerApp.includes('startupWorkbook('));
-check('The ledger page has no "choose a different workbook" control', !readFileSync(join(root, 'site/ledger.html'), 'utf8').includes('btn-change-workbook'));
-check('appVersion is a dated release value at or after the pin, so phones refresh their cached files', /^\d{4}\.\d{2}\.\d{2}$/.test(live.appVersion) && live.appVersion >= EXPECTED.firstPinnedVersion, live.appVersion);
+check('The ledger page has no "choose a different workbook" control', !ledgerHtml.includes('btn-change-workbook'));
+check('The ledger ties every opened year to its own year cell', ledgerApp.includes('new LedgerWorkbook(state.client, { expectedYear: pick.year })'));
+check('The ledger page takes no year, file or id from the address', !/URLSearchParams|searchParams|location\.(search|hash)\.(slice|substr|split|match|replace)|decodeURIComponent\(location/.test(ledgerApp));
+
+// ONE WAY IN. The site root, index.html, ledger.html and the saved icon are one page.
+check('index.html and ledger.html are the same file, byte for byte', readFileSync(join(root, 'site/index.html')).equals(readFileSync(join(root, 'site/ledger.html'))));
+check('The Treasurer page is titled "TPAHA Treasurer"', /<title>TPAHA Treasurer<\/title>/.test(ledgerHtml) && live.siteName === 'TPAHA Treasurer');
+const beforeTemplate = ledgerHtml.slice(0, ledgerHtml.indexOf('<template'));
+check('Before sign-in the page holds no link to Winter Storage or Diagnostics and no ledger markup', ledgerHtml.includes('<template id="ledger-template">') && !/storage\.html|diagnostics\.html|txn-table|entry-form|year-option/.test(beforeTemplate));
+check('The Treasurer has no sign-out control and never calls a Microsoft sign-out', !/btn-signout|btn-access-signout|Sign out/.test(ledgerHtml) && !/signOut\(|logoutRedirect|logoutPopup|clearDraftsForAccount/.test(ledgerApp));
+check('The published ledger script imports no test stand-in statically (they load only when served locally)', !/^import [^\n]*(mock-auth|test-env|mock-excel|sample-workbook)/m.test(ledgerApp) && ledgerApp.includes("import('../treasurer/mock-auth.js')"));
+const manifest = JSON.parse(read('site/manifest.webmanifest'));
+check('The installed icon opens the Treasurer (manifest start_url ./index.html, name TPAHA Treasurer)', manifest.start_url === './index.html' && manifest.scope === './' && manifest.name === 'TPAHA Treasurer');
+check('Winter Storage and Diagnostics are still published at their own addresses', ['site/storage.html', 'site/diagnostics.html'].every(f => read(f).includes('<h1>')));
+
+// ACCESS ENDS WHEN THE MEMBER LEAVES.
+check('The sign-in is kept in the tab (sessionStorage), never in the browser profile', /cacheLocation: 'sessionStorage'/.test(auth) && !/cacheLocation: 'localStorage'/.test(auth));
+check('The Treasurer asks Microsoft for a fresh login every time (prompt=login)', /loginRedirect\(\{ scopes: SCOPES, prompt: 'login'/.test(auth));
+check('The callback is handled where it lands, with no second navigation (no redirect loop)', auth.includes('handleRedirectPromise({ navigateToLoginRequestUrl: false })'));
+check('The Treasurer signs in through treasurer mode (an interactive answer only)', ledgerApp.includes('initAuth(CONFIG, { treasurer: true })'));
+check('The inactivity limit is 15 minutes', live.security && live.security.idleLimitMinutes === 15, String(live.security && live.security.idleLimitMinutes));
+check('The lock is in memory only: the ledger script stores no sign-in or year flag', !/(local|session)Storage\.setItem\(/.test(ledgerApp));
+
+// RELEASE. Every page names the release it belongs to, so a device still running an earlier release's cached
+// scripts replaces them before it runs the new page.
+for (const page of ['index.html', 'ledger.html', 'storage.html', 'diagnostics.html']) {
+  const m = /<script src="js\/upgrade\.js" data-release="([^"]+)" data-modules="([^"]+)"><\/script>/.exec(read(`site/${page}`));
+  check(`${page} loads its scripts through the release check, for this release`, Boolean(m) && m[1] === live.appVersion && !/<script type="module"/.test(read(`site/${page}`)), m ? m[1] : 'no upgrade.js tag');
+}
+check('appVersion is a dated release value at or after the Treasurer release, so phones refresh their cached files', /^\d{4}\.\d{2}\.\d{2}$/.test(live.appVersion) && live.appVersion >= EXPECTED.treasurerRelease, live.appVersion);
 check('Pilot writer model is single-writer', live.pilot.writerModel === 'single');
 
 const failed = results.filter(r => !r.ok);

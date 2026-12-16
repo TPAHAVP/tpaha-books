@@ -7,7 +7,7 @@ import { ExcelClient, describeLogEntry } from './workbook/excel-client.js';
 import { MockWorkbook } from './workbook/mock-excel.js';
 import { SAMPLE_WORKBOOK } from './workbook/sample-workbook.js';
 import { LedgerWorkbook, LOG_COLUMNS, isBlankRow, sortedTableMatches } from './workbook/ledger-workbook.js';
-import { findCandidates, rememberWorkbook, resolveConfigured } from './workbook/locate.js';
+import { findCandidates, rememberWorkbook, configuredWorkbooks, configuredNames, describeNameMatch } from './workbook/locate.js';
 import { createTabGuard } from './save/tab-guard.js';
 import { h, toast } from './ui.js';
 
@@ -53,13 +53,15 @@ async function main() {
   });
   // Same writer guard as the ledger: the first TPAHA Books tab in this browser owns writing. Reading works meanwhile;
   // the write test stays off until the guard has answered.
+  // The same exclusive writer lock as the Treasurer page, held while this page is open. Without it (another tab
+  // holds it, or the browser has no lock manager) this page reads only.
   state.tabGuard = createTabGuard();
   const tab = await state.tabGuard.start();
   state.secondaryTab = !tab.primary;
   state.tabUnsupported = Boolean(tab.unsupported);
   state.tabReady = true;
-  if (state.secondaryTab) $('#diag-mode').textContent += ' · another TPAHA Books tab is open: this page reads only';
-  else if (state.tabUnsupported) $('#diag-mode').textContent += ' · this browser cannot detect other tabs';
+  if (state.tabUnsupported) $('#diag-mode').textContent += ' · this browser cannot make sure only one tab writes: this page reads only';
+  else if (state.secondaryTab) $('#diag-mode').textContent += ' · another TPAHA Books tab is open: this page reads only';
   updateGate();
 }
 
@@ -77,22 +79,31 @@ async function find() {
   let cands;
   if (state.mode === 'test') {
     cands = [{ driveId: 'TEST', itemId: 'TEST', name: state.mock.name, extension: 'xlsx', path: '/Documents (sample)', size: 104054, lastModified: state.mock.lastModified, webUrl: '', source: 'mine', sharedBy: '' }];
+    // Test mode only: an automated test may list further made-up files to exercise the "Configured name?" column.
+    if (Array.isArray(window.__tpahaDiagExtraCandidates)) cands.push(...window.__tpahaDiagExtraCandidates);
     cands.warnings = [];
   } else {
     if (!state.auth.account) { host.replaceChildren(h('p', { className: 'warn' }, 'Sign in first.')); return; }
-    const pinned = resolveConfigured(CONFIG, 'ledger');
-    cands = await findCandidates(graphGet, { query: CONFIG.workbookSearch });
-    if (pinned) cands.unshift({ ...pinned, extension: 'xlsx', path: '(pinned in config.js)', source: 'config', lastModified: '', size: null, warnings: [] });
+    // One search per configured file name, so the workbook of a year that is listed but not enabled yet (2027
+    // before its activation) can be found and identified here. Reading only; the ledger page never searches.
+    cands = await findCandidates(graphGet, { query: CONFIG.workbookSearch, names: configuredNames(CONFIG).map(n => n.name) });
+    // The workbooks of the enabled financial years, as config.js lists them, come first.
+    for (const pinned of configuredWorkbooks(CONFIG).reverse()) cands.unshift({ ...pinned, extension: 'xlsx', path: '(pinned in config.js)', source: 'config', lastModified: '', size: null, warnings: [] });
   }
   if (!cands.length) { host.replaceChildren(h('p', { className: 'warn' }, 'No .xlsx workbook found.')); return; }
+  const names = configuredNames(CONFIG);
+  const found = cands.filter(c => c.source !== 'config');
+  const matchOf = c => (c.source === 'config' ? { kind: 'config', text: '' } : describeNameMatch(c, names, found));
   host.replaceChildren(h('table', { id: 'candidates' },
-    h('thead', {}, h('tr', {}, h('th', {}, 'Name'), h('th', {}, 'Where'), h('th', {}, 'Last changed'), h('th', { className: 'num' }, 'Size'), h('th'))),
-    h('tbody', {}, cands.map(c => h('tr', {},
+    h('thead', {}, h('tr', {}, h('th', {}, 'Name'), h('th', {}, 'Configured name?'), h('th', {}, 'Where'), h('th', {}, 'Last changed'), h('th', { className: 'num' }, 'Size'), h('th'))),
+    h('tbody', {}, cands.map(c => [c, matchOf(c)]).map(([c, m]) => h('tr', { dataset: { item: c.itemId || '' } },
       h('td', {}, c.name, c.extension !== 'xlsx' ? h('span', { className: 'warn' }, ' (not .xlsx)') : null),
-      h('td', {}, c.source === 'shared' ? `Shared by ${c.sharedBy || 'someone'}` : c.source === 'config' ? 'Pinned in config.js' : `My OneDrive ${c.path}`),
+      h('td', { className: `small ${m.kind === 'exact' && !m.ambiguous ? 'ok' : m.kind === 'similar' || m.ambiguous ? 'warn' : 'muted'}`, dataset: { match: m.kind } }, m.text),
+      h('td', {}, c.source === 'shared' ? `Shared by ${c.sharedBy || 'someone'}` : c.source === 'config' ? `Pinned in config.js${c.year ? ` for ${c.year}` : ''}` : `My OneDrive ${c.path}`),
       h('td', {}, c.lastModified ? new Date(c.lastModified).toLocaleString() : ''),
       h('td', { className: 'num' }, c.size ? `${Math.round(c.size / 1024)} KB` : ''),
       h('td', {}, h('button', { type: 'button', className: 'btn btn-sm btn-primary btn-choose', onClick: () => choose(c) }, 'Choose')))))));
+  host.append(h('p', { className: 'muted small', id: 'candidate-note' }, 'A file in this list is never chosen automatically, here or on the Treasurer page. The Treasurer page opens only the files whose ids are written in config.js. A name alone does not identify a file: before a year is enabled, compare its folder, its owner and the drive and item ids shown after Choose.'));
   for (const w of cands.warnings || []) host.append(h('p', { className: 'warn small' }, w));
 }
 
@@ -122,8 +133,9 @@ function updateGate() {
   const nameOk = Boolean(state.chosen) && $('#confirm-name').value.trim() === state.chosen.name;
   const ready = state.tabReady && !state.secondaryTab && !state.running && Boolean(state.chosen) && state.checksOk === true && nameOk;
   $('#btn-selftest').disabled = !ready;
-  const tabNote = state.tabUnsupported ? ' This browser cannot detect other tabs; make sure no other TPAHA Books tab is open before running it.' : '';
+  const tabNote = '';
   $('#selftest-gate').textContent = !state.tabReady ? 'Checking for other TPAHA Books tabs in this browser…'
+    : state.tabUnsupported ? 'This browser cannot make sure that only one tab writes, so the write test is refused here. Read-only checks still run. Use an up-to-date browser for the write test.'
     : state.secondaryTab ? 'TPAHA Books is open in another tab of this browser (the ledger or another Diagnostics page). Read-only checks still run here; the write test is refused until that tab is closed and this page is reloaded.'
     : state.running ? 'The connection test is running. Do not change the workbook or start it again until it finishes.'
     : !state.chosen ? 'Choose a workbook above first.'
@@ -155,7 +167,14 @@ async function runChecks() {
   catch (e) { row('LOG_Sorted_Table present', false, e.message); }
   try { const y = (await client.getRange('ConfigHidden', 'A1')).values[0][0]; const ok = Number.isInteger(Number(y)) && Number(y) > 2000; row('Workbook year (ConfigHidden!A1)', ok, String(y)); }
   catch (e) { row('Workbook year (ConfigHidden!A1)', false, e.message); }
-  try { const b = (await client.getRange('ENTRY', 'B23')).values[0][0]; const ok = typeof b === 'number' || (b !== '' && Number.isFinite(Number(b))); row('Prior-year balance (ENTRY!B23) is a number', ok, ok ? 'present' : `found "${b}"`); }
+  try {
+    const b = (await client.getRange('ENTRY', 'B23')).values[0][0];
+    const isBlank = b === '' || b === null || b === undefined;
+    const ok = !isBlank && (typeof b === 'number' || Number.isFinite(Number(b)));
+    // A blank cell is not a confirmed zero. It is what a new year's workbook holds until the treasurer enters the
+    // approved figure; it is reported as blank and the write test stays off, so nothing is filled in from here.
+    row('Prior-year balance (ENTRY!B23) is a number', ok, ok ? 'present' : isBlank ? 'blank: no opening balance has been entered yet. That is expected for a new year until the approved figure is entered, and it is not the same as $0.00. Nothing is filled in from this page; the write test stays off while the cell is blank.' : `found "${b}"`);
+  }
   catch (e) { row('Prior-year balance (ENTRY!B23) is a number', false, e.message); }
   if (logBody && sortedBody) {
     // One shared rule with the adapter's rebuild, so the two can never disagree (review finding V1).

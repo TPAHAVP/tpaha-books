@@ -9,6 +9,125 @@ or in the repository; nothing has connected to Microsoft 365; no production work
 
 ---
 
+## 2026-12-15 — Corrections from the independent review of 2026-12-13/15, and the 2027 connection prepared: **built and tested locally; NOT published; 2027 still disabled; awaiting review and Cody's approval**
+
+Briefs: `Claude_Treasurer_Review_2027.md` and `Claude_Treasurer_Dec15.md` (kept outside the repository). Nothing
+was committed, pushed or published; no Entra setting, OneDrive file, sharing setting, Office Script or workbook
+was touched or changed. Microsoft 365 was contacted only to read the 2027 file's metadata and structure, in a
+OneDrive session Cody signed in to himself. Full report:
+`data/review/2026-12-15-treasurer-corrections-report.md` (git-ignored), with the diff since 2026-12-13, the
+separate activation diff, the evidence files and the screenshots beside it.
+
+Corrections (each written test-first; the failing run is kept in `data/review/2026-12-15-evidence/`):
+
+- **A second tab is a read-only view** (review section 1, the blocker). Only the tab that owns writing may
+  store, change or clear the entry draft, the pending-save marker, the pending correction, the incident record or
+  the report reminder. Enforced twice: in the page (the second tab's forms and buttons are disabled and it does
+  not restore or persist anything) and in the three stores themselves (`canWrite` in `save/drafts.js`,
+  `save/incidents.js`, `save/report-formatting.js`). The operation marker and the same-account, same-workbook
+  scope are unchanged; transaction content is not used as a key, so identical entries made on purpose still
+  give two rows. The reviewer's reproduction now ends with exactly one row and "in the workbook as #14".
+- **The one-writer confirmation is asked again after every new sign-in, account change or year change**
+  (section 2). It is held in memory with the opened year, no longer in `sessionStorage`; within one opened year
+  it is asked once.
+- **The lock notice promises only what was kept** (section 3): entry and correction drafts that the browser
+  actually stored (checked by reading them back); it says when storing failed, and that an unsaved prior-year
+  balance is not kept. Settings warns before the balance is left unsaved. A balance is never saved silently.
+- **Checklist rewritten** (section 4): the 2027 workbook already exists and is not to be recreated; category
+  names, types and layout, protection and the blank template rows are left alone; a category change needs its
+  own compatibility review.
+- **The suspended-tab test is deterministic** (section 5): the clock is stopped before it is moved.
+
+2027, prepared but not switched on:
+
+- **Clean-year shape.** A test-mode sample shaped like the finished 2027 file (no rows, one blank row per log
+  table, blank prior-year balance, hidden detail rows) is covered by `tests/unit/clean-year.test.js` and
+  `tests/e2e/clean-2027.spec.js`: first entry becomes #1 and leaves the blank row alone, monthly and annual
+  reports, 2027-only dates, year switching, mismatch refusal, no cross-year writes.
+- **Blank is not zero.** The adapter reports `priorYearBalanceBlank`; Settings, the monthly reconciliation and
+  the annual summary say the balance has not been entered; an empty field is never written as zero.
+- **Diagnostics** searches for every file name listed in `config.js` (enabled or not) and marks each result as
+  the exact configured name, a look-alike (test copy, backup, numbered copy) or other. Nothing is chosen
+  automatically; the ledger page still never searches. A blank balance is reported as blank and keeps the write
+  test off.
+- **Cloud identity verified read-only** (Cody signed in to OneDrive in the in-app browser; GET requests only):
+  exactly one `TPAHA_2027.xlsx`, in the same folder and drive as the 2026 workbook, with the same sharing as
+  2026 (one owner, three with write access, no anonymous link). Year cell 2027, balance blank, sheets, tables,
+  headings, categories and protection as in the local reference; only the bytes differ. No 2027 test copy,
+  backup or numbered copy exists on the drive.
+- **Activation diff** prepared separately (`data/review/2026-12-15-activation-2027.diff`) with the verified ids
+  and a proposed release value; validated in a scratch copy (63 configuration checks passed). **Not applied:**
+  the working tree still has 2027 disabled and without ids.
+- **Not established:** whether the accounts with access are exactly the intended members (the two files were
+  compared with each other only), and anything on the published site.
+
+**Follow-up, same day (brief `Claude_Treasurer_Dec15_Followup.md`): one writer by exclusive lock.** The second
+review found that a busy first tab could not answer the 400 ms cross-tab question, so a second tab became a
+writer too and the duplicate returned. `save/tab-guard.js` now decides with an exclusive Web Lock asked for with
+`ifAvailable` and held while a year is open; no timer and no message is involved, and silence is never
+permission. Ownership ends when the year is closed (lock, Change year, failed open); a request that changes the
+workbook is refused before the network unless the page is the current writer; the lock is kept until the closed
+year's last request has been answered. A browser without Web Locks is read-only and says so (decision for Cody:
+iOS older than 15.4 and similarly old browsers could then read but not write). Report:
+`data/review/2026-12-15-followup-writer-lock-report.md`. Results after this round: `verify:config` 60/60; unit
+274/274; browser suite 481 passed, 2 skipped, 0 failed. The figures in the next paragraph are from before it.
+
+Release value in the working tree: `2026.12.15`. Results: `verify:config` 60/60; unit 266/266; browser suite
+(desktop Chromium, phone Chromium, phone WebKit) 454 passed, 2 skipped (both pre-existing and conditional), 0 failed.
+
+---
+
+## 2026-12-13 — TPAHA Treasurer: one way in, sign-in every time, year choice (2026 open, 2027 "Coming soon"): **built and tested locally; NOT published; awaiting review and Cody's approval**
+
+Brief: `Claude_TPAHA_Treasurer_2027.md` (prepared with ChatGPT, kept outside the repository). Nothing was
+committed, pushed or published; no Entra setting, OneDrive file or workbook was touched; nothing in this work
+contacted Microsoft 365. The 2027 workbook was not created. Full report for the independent review:
+`data/review/2026-12-13-treasurer-2027-report.md` (git-ignored), with the diff and screenshots beside it.
+
+What changed, in short:
+
+- **One way in.** `site/index.html` is now a byte-identical copy of `site/ledger.html`; the old launcher is gone.
+  The root, `index.html`, `ledger.html` (the address in the PDF shortcut, unchanged) and the installed icon all
+  open "TPAHA Treasurer" with one button, **Sign in with Microsoft**. Before sign-in the page holds no records,
+  no year list and no link to Winter Storage or Diagnostics (the ledger markup sits in an inert `<template>`).
+  Winter Storage and Diagnostics still work at their own addresses.
+- **Sign-in every time.** MSAL's cache moved from `localStorage` to the tab's `sessionStorage`; the Treasurer
+  requests `prompt=login` and unlocks only on an interactive answer handled in that document
+  (`initAuth(CONFIG, { treasurer: true })`). A cached account, a silent token, a stored year or an old address
+  never unlocks it. Old `localStorage` sign-in state from earlier releases is removed on load; drafts are not.
+- **The lock** (`site/js/treasurer/gate.js`, in memory only): locked at start; locks on leaving the page
+  (`pagehide`), on return from the back/forward cache, after 15 minutes without activity judged against the
+  wall clock on resume and before every action, and when Microsoft says the session ended. Locking stops new
+  workbook requests, drops late answers, clears the screen and the chosen year, and removes this app's sign-in
+  from the tab. It does not sign the member out of Microsoft 365 and does not touch drafts or unconfirmed saves.
+  There is no Sign out control; access errors offer **Try again**, **Choose a year**, **Use another account**.
+- **Years.** One table, `FINANCIAL_YEARS` in `site/js/config.js`: 2026 enabled with the same pinned ids; 2027
+  disabled with blank ids. The picker is shown after every sign-in and never opens a year by itself. A year is
+  resolved only from that table (disabled, unknown, duplicate or half-configured entries resolve to nothing; no
+  fallback, no search, nothing from the address or storage). `ConfigHidden!A1` must equal the chosen year at
+  load and again on every new Excel session, before anything is shown or written; dates outside the year are
+  refused in the form and in the adapter. **Change year** warns about unfinished edits, is refused while a
+  change is being saved, releases the old Excel session, and starts a fresh client; drafts and unconfirmed
+  saves stay keyed by tenant + account + workbook.
+- **Upgrade.** `appVersion` 2026.12.13. All four pages load their scripts through `site/js/upgrade.js`, which
+  compares the page's release with the controlling service worker and refreshes an out-of-date device once
+  before any module runs (fallback: unregister and clear the `tpaha-books-*` caches). Recovery data in
+  `localStorage` is not touched. The service worker never handles or stores a sign-in callback or a Graph answer.
+- **Docs.** `docs/year-activation-checklist.md` (new), `docs/member-guide.md`, `docs/setup-guide.md`, `README.md`.
+
+Results on this machine, 2026-12-13, after the last change: `npm run verify:config` 60/60; `npm test` 246/246;
+`npm run test:e2e` 376 passed, 2 skipped, 0 failed (desktop Chromium, iPhone-size Chromium, iPhone-size WebKit;
+the two skips are the old-service-worker upgrade test, which runs in desktop Chromium only). Before the work:
+32/32, 183/183, 222/222.
+
+**Not established** (no automated test can show these; they need the published site and real devices): the
+real Microsoft sign-in with `prompt=login` against the TPAHA registration; token renewal during a long session
+with the tab-scoped cache; the lock on a real iPhone and Android phone (app switch, tab discarded, back/forward
+cache); the upgrade from the service worker that is published today; the PDF shortcut and the laptop shortcut
+on the members' own devices. The report lists them as manual checks.
+
+---
+
 ## 2026-11-05 — Secretary's `403 accessDenied` on the pinned workbook: **investigated; scope and wording fix implemented locally with tests, unpublished, for review**
 
 Reported: the secretary can open `TPAHA_2026.xlsx` in Excel but the published page answers `HTTP 403 · code

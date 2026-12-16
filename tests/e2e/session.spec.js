@@ -1,9 +1,11 @@
 // Session errors on the ledger page (TEST MODE, in-memory sample workbook). After the live refusal of 2026-11-03.
 import { test, expect } from '@playwright/test';
+import { enter } from './helpers.js';
 
 const open = async page => {
-  await page.addInitScript(() => { try { sessionStorage.setItem('tpaha:writer-ack', '1'); } catch { /* ignore */ } });
+  await page.addInitScript(() => { try { sessionStorage.setItem('tpaha:test-writer-ack', '1'); } catch { /* ignore */ } });
   await page.goto('/ledger.html');
+  await enter(page);
   await expect(page.locator('#mode-banner')).toContainText('Test mode');
   await expect(page.locator('#txn-table tbody tr[data-id]')).toHaveCount(12);
 };

@@ -73,6 +73,8 @@ export class MockWorkbook {
     this._addTable('LOG_Sorted_Table', 'LOG_Sorted', f.logHeader, f.logSortedRows, LOG_FORMATS);
     for (const m of MONTH_NAMES) this._sheet(m, true);
     this._sheet(`Annual ${f.year}`, true);
+    // A new year's workbook arrives with the detail rows of every month sheet hidden (rows 4 to 33).
+    if (f.hiddenDetailRows) for (const m of MONTH_NAMES) this.hidden.set(m, new Set(Array.from({ length: 30 }, (_, i) => i + 4)));
   }
 
   // ---- test helpers ------------------------------------------------------------------------
@@ -97,6 +99,8 @@ export class MockWorkbook {
   hiddenRows(sheetName) { return [...(this.hidden.get(sheetName) || new Set())].sort((a, b) => a - b); }
   setHiddenRows(sheetName, rows) { this.hidden.set(sheetName, new Set(rows)); this._touch(); }
   getCell(sheetName, address) { const a = parseAddress(address); return this._get(this._sheet(sheetName), a.r1, a.c1).v; }
+  /** What ConfigHidden!A1 says. The computed sheets keep the fixture's year: only the cell the app verifies changes. */
+  setWorkbookYear(value) { this._set(this._sheet('ConfigHidden'), 1, 0, value, '0'); this._touch(); }
   failNext(spec) { this.failures.push(spec); }
   expireSession() { this.sessions.clear(); this.sessionError = null; }
   /** Every known session id now answers with Microsoft's paused-session envelope; a new session works. */

@@ -34,28 +34,58 @@ const ENTRA = {
   tenantId: 'ef5ad4e3-2b18-4542-8fd2-ed7212cbcc93',   // Directory (tenant) ID: restricts sign-in to TPAHA
 };
 
-// The club's treasurer workbook, pinned 2026-11-03: the published ledger page opens this file and no other, for
-// every member on every device, as soon as they have signed in. The ids are Microsoft's opaque drive and item
-// identifiers (shown on the Diagnostics page), not a sharing link and not a credential: a member who cannot open
-// the file in OneDrive cannot open it here either. A workbook a device remembered earlier (a test copy chosen
-// through the old picker) is ignored and forgotten. When this file cannot be opened the page says so and stops;
-// it never searches for other copies. Locally served pages get blank ids and the in-memory sample (test mode).
-const LEDGER_WORKBOOK = {
-  name: 'TPAHA_2026.xlsx',
-  driveId: 'b!O4R42hSWcEGFTomb8sxHJ9A0OrJC045NrcKyGO_FkY9O3XaCxPiCSKILopSmUmlS',
-  itemId: '01WV6K6T2HOQUUIGZNTRFZ7PF7IDDUKMEM',
-};
+// FINANCIAL YEARS: the one table that says which workbook each year opens. After signing in, a member chooses a
+// year; the page then opens exactly the workbook listed here for it, checks that the workbook's own year cell
+// (ConfigHidden!A1) says the same year, and only then shows or changes anything.
+//
+//   year      the financial year, and the value ConfigHidden!A1 must hold
+//   enabled   true only once the workbook has been prepared and verified (docs/year-activation-checklist.md);
+//             a year that is not enabled is listed as "Coming soon" and cannot be opened
+//   workbook  the file's name and Microsoft's opaque drive and item ids (shown on the Diagnostics page). Not a
+//             sharing link and not a credential: a member who cannot open the file in OneDrive cannot open it here
+//
+// The page never searches by filename, never uses a file a device remembered, never takes an id from a link and
+// never opens one year in place of another. A year listed twice, or two years carrying the same ids, are refused.
+// Adding a year later is an entry here plus `npm run verify:config`; no other code changes.
+//
+// 2026 is the club workbook pinned on 2026-11-03; its ids are unchanged. 2027 has no workbook yet.
+const FINANCIAL_YEARS = [
+  {
+    year: 2026,
+    enabled: true,
+    workbook: {
+      name: 'TPAHA_2026.xlsx',
+      driveId: 'b!O4R42hSWcEGFTomb8sxHJ9A0OrJC045NrcKyGO_FkY9O3XaCxPiCSKILopSmUmlS',
+      itemId: '01WV6K6T2HOQUUIGZNTRFZ7PF7IDDUKMEM',
+    },
+  },
+  {
+    year: 2027,
+    enabled: false,
+    workbook: { name: 'TPAHA_2027.xlsx', driveId: '', itemId: '' },
+  },
+];
+// Test mode (locally served pages): the same shape, pointing at in-memory sample workbooks with made-up figures.
+// The ids are labels for the samples and reach nothing at Microsoft. 2027 stays disabled here too; the automated
+// two-year test switches its sample on for itself (js/treasurer/test-env.js).
+const LOCAL_YEARS = [
+  { year: 2026, enabled: true, workbook: { name: 'TPAHA_2026 (1).xlsx', driveId: 'TEST', itemId: 'TEST' } },
+  { year: 2027, enabled: false, workbook: { name: 'TPAHA_2027 (sample).xlsx', driveId: '', itemId: '' } },
+];
 const NO_WORKBOOK = { driveId: '', itemId: '', name: '' };
 
 export const CONFIG = {
   clientId: servedLocally ? '' : ENTRA.clientId,
   tenantId: servedLocally ? '' : ENTRA.tenantId,
+  years: servedLocally ? LOCAL_YEARS : FINANCIAL_YEARS,
   workbooks: {
-    ledger: servedLocally ? NO_WORKBOOK : LEDGER_WORKBOOK,
     storage: NO_WORKBOOK,     // Winter Storage is out of scope; its page is unchanged
   },
+  // The Treasurer page locks itself after this long without activity (and whenever the page is left). Judged
+  // against the clock when the page is used again, so a phone that suspended the tab still locks on return.
+  security: { idleLimitMinutes: 15 },
   workbookSearch: 'TPAHA_2026',   // used only by the Diagnostics page's search; the ledger page never searches
-  allowWorkbookPicker: false,     // the ledger page has no workbook picker and no "choose a different workbook
+  allowWorkbookPicker: false,     // the ledger page has no workbook picker: a year is chosen, never a file
   // Pilot writer model (docs/workbook-mapping.md §3b, docs/setup-guide.md E). 'single' = one designated writer at
   // a time: the page asks each session to confirm before its first Correct or Delete, refuses to write from a
   // second tab of the same browser, and states that it does not support simultaneous editing.
@@ -63,6 +93,6 @@ export const CONFIG = {
     writerModel: 'single',
     note: 'Pilot: one designated writer at a time. Do not use this page in two tabs or on two devices, and do not edit the workbook in Excel or run its script buttons while it is in use. Simultaneous editing is not supported.',
   },
-  appVersion: '2026.11.05',       // change on every release: the service worker caches by this value
-  siteName: 'TPAHA Books',
+  appVersion: '2026.12.15',       // change on every release, together with data-release in the four pages (npm run verify:config checks they agree)
+  siteName: 'TPAHA Treasurer',
 };

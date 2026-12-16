@@ -92,3 +92,43 @@ test('V1: Diagnostics still rejects a helper table ordered by date alone, with t
   await page.fill('#confirm-name', 'TPAHA_2026 (1).xlsx');
   await expect(page.locator('#btn-selftest')).toBeDisabled();
 });
+
+// ---- 2026-12-15: finding the configured 2027 file name before 2027 is enabled --------------------------------
+test('the search list says which file carries a configured name, which are look-alikes, and chooses nothing by itself', async ({ page }) => {
+  await page.goto('/diagnostics.html');
+  await page.evaluate(() => {
+    const c = (itemId, name) => ({ driveId: 'TEST', itemId, name, extension: 'xlsx', path: '/Financial Records (sample)', size: 83716, lastModified: '2026-12-14T00:00:00Z', webUrl: '', source: 'mine', sharedBy: '' });
+    window.__tpahaDiagExtraCandidates = [c('S27', 'TPAHA_2027 (sample).xlsx'), c('S27T', 'TPAHA_2027 (sample) TEST_v2.xlsx'), c('S27B', 'TPAHA_2027 (sample) (1).xlsx'), c('OTHER', 'Winter storage.xlsx')];
+  });
+  await page.click('#btn-find');
+  const rows = page.locator('#candidates tbody tr');
+  await expect(rows).toHaveCount(5);
+  await expect(rows.filter({ hasText: 'TPAHA_2026 (1).xlsx' }).locator('[data-match]')).toHaveAttribute('data-match', 'exact');
+  const y27 = page.locator('#candidates tbody tr[data-item="S27"] [data-match]');
+  await expect(y27).toHaveAttribute('data-match', 'exact');
+  await expect(y27).toContainText(/Exact configured name for 2027/);
+  await expect(y27).toContainText(/not enabled/);
+  await expect(page.locator('#candidates tbody tr[data-item="S27T"] [data-match]')).toHaveAttribute('data-match', 'similar');
+  await expect(page.locator('#candidates tbody tr[data-item="S27T"] [data-match]')).toContainText(/not the configured name/);
+  await expect(page.locator('#candidates tbody tr[data-item="S27B"] [data-match]')).toHaveAttribute('data-match', 'similar');
+  await expect(page.locator('#candidates tbody tr[data-item="OTHER"] [data-match]')).toHaveAttribute('data-match', 'other');
+  await expect(page.locator('#candidate-host')).toContainText(/never chosen automatically/i);
+  // Nothing was chosen: no workbook shown, no check run, no request made.
+  await expect(page.locator('#workbook-info')).toBeEmpty();
+  await expect(page.locator('#checks tbody tr')).toHaveCount(0);
+  expect(await page.evaluate(() => window.__tpahaMock.log.length)).toBe(0);
+});
+
+test('a blank prior-year balance is reported as blank, not as a number and not as $0.00, and the write test stays off', async ({ page }) => {
+  await page.goto('/diagnostics.html');
+  await page.evaluate(() => window.__tpahaMock.setCell('ENTRY', 'B23', ''));
+  await page.click('#btn-find');
+  await page.click('#candidates .btn-choose');
+  const row = page.locator('#checks tbody tr', { hasText: 'Prior-year balance' });
+  await expect(row).toContainText(/blank/i);
+  await expect(row).toContainText(/not the same as \$0\.00/);
+  await expect(row).toHaveAttribute('data-ok', 'false');
+  await page.fill('#confirm-name', 'TPAHA_2026 (1).xlsx');
+  await expect(page.locator('#btn-selftest')).toBeDisabled();
+  expect(await page.evaluate(() => window.__tpahaMock.log.filter(e => e.method !== 'GET' && !/Session/i.test(e.url)).length), 'the checks wrote nothing').toBe(0);
+});

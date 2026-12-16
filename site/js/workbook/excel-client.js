@@ -78,6 +78,10 @@ export class ExcelClient {
     this.base = GRAPH + this.itemPath;
     this.sessionId = null;
     this.blocked = null;          // { code, innerCode, innerCodes, message, requestId, at } after a non-recreatable session error
+    // Optional: async read => void, run on EVERY new session (the first and any re-created one) before that
+    // session serves anything else. `read(path)` is a GET on the new session. The ledger uses it to confirm the
+    // workbook's own year; a check that throws with `stopClient` blocks this client for good.
+    this.sessionCheck = null;
     this._queue = Promise.resolve();
   }
 
@@ -105,11 +109,29 @@ export class ExcelClient {
   _blockedError(method, path) {
     const b = this.blocked;
     return new ExcelApiError({
-      message: `Nothing is being sent to the workbook: an earlier request was refused with a session error this page is not allowed to recover from by itself (${b.innerCode || b.code}: ${b.message}). Reload the page once the cause is resolved.`,
+      message: b.explain || `Nothing is being sent to the workbook: an earlier request was refused with a session error this page is not allowed to recover from by itself (${b.innerCode || b.code}: ${b.message}). Reload the page once the cause is resolved.`,
       status: 0, code: b.code, innerCode: b.innerCode, innerCodes: b.innerCodes, requestId: b.requestId, sessionInvalid: true, blocked: true, method, path,
     });
   }
   _refuseIfBlocked(method, path) { if (this.blocked) throw this._blockedError(method, path); }
+  /**
+   * Runs the session check on the session just opened. The check's own GET is sent once, on that session, and
+   * never retried or used to open another. If it fails, the session is not used for anything; if the check
+   * says the workbook is the wrong one (`stopClient`), nothing is sent through this client again.
+   */
+  async _checkSession() {
+    if (!this.sessionCheck) return;
+    try {
+      await this.sessionCheck(path => this._send('GET', path, { session: true, idempotent: false, headers: {} }, 1));
+    } catch (e) {
+      this.sessionId = null;
+      if (e && e.stopClient && !this.blocked) {
+        this.blocked = { code: 'workbookCheckFailed', innerCode: e.step || '', innerCodes: [], message: e.message, requestId: null, method: 'GET', path: '', at: new Date().toISOString(), explain: `Nothing is being sent to this workbook: ${e.message}` };
+        this.logFn({ event: 'blocked', code: 'workbookCheckFailed', innerCode: e.step || '', innerCodes: [], error: e.message });
+      }
+      throw e;
+    }
+  }
   /** Deliberate: lifts the block so the next request opens a new session. Not called by the pages (they reload). */
   clearBlock() { this.blocked = null; }
 
@@ -137,11 +159,12 @@ export class ExcelClient {
       }
       const requestId = res.headers.get('request-id');
       const ms = Date.now() - started;
-      if (res.status === 201) { const j = await readJson(res); this.sessionId = j.id; this.logFn({ event: 'session', status: 201, ms, requestId }); return this.sessionId; }
+      if (res.status === 201) { const j = await readJson(res); this.sessionId = j.id; this.logFn({ event: 'session', status: 201, ms, requestId }); await this._checkSession(); return this.sessionId; }
       if (res.status === 202) {
         this.logFn({ method: 'POST', path, status: 202, ms, requestId });
         this.sessionId = await this._pollSession(res.headers.get('Location'));
         this.logFn({ event: 'session', status: 201, ms: Date.now() - started, requestId });
+        await this._checkSession();
         return this.sessionId;
       }
       const body = await readJson(res);
@@ -306,9 +329,10 @@ export class ExcelClient {
   }
 
   // ---- helpers ---------------------------------------------------------------------------
-  getRange(sheet, address, select = 'address,values,text,numberFormat,rowIndex,columnIndex,rowCount,columnCount') {
-    return this.request('GET', `/workbook/worksheets/${enc(sheet)}/range(address='${address}')${select ? `?$select=${select}` : ''}`);
+  rangePath(sheet, address, select = 'address,values,text,numberFormat,rowIndex,columnIndex,rowCount,columnCount') {
+    return `/workbook/worksheets/${enc(sheet)}/range(address='${address}')${select ? `?$select=${select}` : ''}`;
   }
+  getRange(sheet, address, select) { return this.request('GET', this.rangePath(sheet, address, select)); }
   patchRange(sheet, address, props) {
     return this.request('PATCH', `/workbook/worksheets/${enc(sheet)}/range(address='${address}')`, { body: props });
   }

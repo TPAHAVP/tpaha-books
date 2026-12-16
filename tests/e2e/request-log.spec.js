@@ -2,14 +2,16 @@
 // on the page itself, selectable, and offered as a text file. Review finding of 2026-11-03: the clipboard
 // fallback pointed at Diagnostics, whose log is a different page's.
 import { test, expect } from '@playwright/test';
+import { enter } from './helpers.js';
 
 const open = async (page, { clipboard } = {}) => {
   await page.addInitScript(mode => {
-    try { sessionStorage.setItem('tpaha:writer-ack', '1'); } catch { /* ignore */ }
+    try { sessionStorage.setItem('tpaha:test-writer-ack', '1'); } catch { /* ignore */ }
     if (mode === 'reject') Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: () => Promise.reject(new Error('NotAllowedError')) } });
     if (mode === 'missing') Object.defineProperty(navigator, 'clipboard', { configurable: true, value: undefined });
   }, clipboard);
   await page.goto('/ledger.html');
+  await enter(page);
   await expect(page.locator('#mode-banner')).toContainText('Test mode');
   await expect(page.locator('#txn-table tbody tr[data-id]')).toHaveCount(12);
   await page.click('[data-tab="settings"]');

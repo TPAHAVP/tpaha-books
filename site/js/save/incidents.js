@@ -11,19 +11,24 @@ export function incidentKey({ tenantId, homeAccountId, workbookId }) {
   return `tpaha:incident:v1:${seg(tenantId)}:${seg(homeAccountId)}:${seg(workbookId)}`;
 }
 
+/** `canWrite`: whether this view owns the record (see DraftStore). A read-only view reads it and changes nothing. */
 export class IncidentStore {
-  constructor(storage, key) { this.storage = storage; this.key = key; }
+  constructor(storage, key, { canWrite = () => true } = {}) { this.storage = storage; this.key = key; this.canWrite = canWrite; }
   read() {
     let raw = null;
     try { raw = this.storage.getItem(this.key); } catch { return null; }
     if (raw === null || raw === undefined) return null;
     try { const r = JSON.parse(raw); return r && r.kind ? r : null; }
-    catch { try { this.storage.removeItem(this.key); } catch { /* ignore */ } return null; }
+    catch { if (this.canWrite()) { try { this.storage.removeItem(this.key); } catch { /* ignore */ } } return null; }
   }
-  /** Stores the record; storage failures are reported to the caller (the incident is still in memory). */
+  /**
+   * Stores the record; storage failures are reported to the caller (the incident is still in memory). A view
+   * that does not own the record stores nothing and reports no failure: it has nothing of its own to keep.
+   */
   write(record) {
+    if (!this.canWrite()) return true;
     try { this.storage.setItem(this.key, JSON.stringify(record)); return true; }
     catch { return false; }
   }
-  clear() { try { this.storage.removeItem(this.key); } catch { /* ignore */ } }
+  clear() { if (!this.canWrite()) return; try { this.storage.removeItem(this.key); } catch { /* ignore */ } }
 }
