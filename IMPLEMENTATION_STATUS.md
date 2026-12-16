@@ -9,7 +9,7 @@ or in the repository; nothing has connected to Microsoft 365; no production work
 
 ---
 
-## 2026-12-16 — Stage 2: 2027 Financials connected to `TPAHA_2027.xlsx`: **prepared and tested locally as release 2026.12.16; NOT published; awaiting review and Cody's final sign-off**
+## 2026-12-16 — Stage 2: 2027 Financials connected to `TPAHA_2027.xlsx`: **PUBLISHED 2026-12-16 as commit `a5ff9ba` (release 2026.12.16) after independent review and Cody's approval; both years verified on the live site, viewing only**
 
 Brief `Claude_Treasurer_Stage2.md`. Baseline `fab669c` (Stage 1 release `4beda2b`), equal to `origin/main`.
 Checklist Part 1 was repeated read-only: one `TPAHA_2027.xlsx` in `Financial Records`, ids as in the prepared
