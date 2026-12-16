@@ -27,6 +27,13 @@ const EXPECTED = {
     driveId: 'b!O4R42hSWcEGFTomb8sxHJ9A0OrJC045NrcKyGO_FkY9O3XaCxPiCSKILopSmUmlS',
     itemId: '01WV6K6T2HOQUUIGZNTRFZ7PF7IDDUKMEM',
   },
+  // The 2027 workbook, pinned at its activation. Ids as Microsoft reports them for Financial Records/TPAHA_2027.xlsx.
+  ledger2027: {
+    name: 'TPAHA_2027.xlsx',
+    driveId: 'b!O4R42hSWcEGFTomb8sxHJ9A0OrJC045NrcKyGO_FkY9O3XaCxPiCSKILopSmUmlS',
+    itemId: '01WV6K6T2TLSIYZLVCXZDYWDW3KJESRJXB',
+  },
+  year2027Release: '2026.12.16',       // appVersion of the release that switched 2027 on; later releases must not be earlier
   firstPinnedVersion: '2026.11.03',   // appVersion of the release that pinned the workbook; later releases must be later
   treasurerRelease: '2026.12.13',     // appVersion of the release that made the site the Treasurer (one way in, lock, year table)
 };
@@ -89,7 +96,7 @@ walk('site');
 check('No client secret, certificate or private key anywhere in the published site', leaks.length === 0, leaks.join(', '));
 
 // FINANCIAL YEARS. One table says which workbook each year opens. 2026 is the pinned club workbook, unchanged;
-// 2027 is listed but disabled and carries no ids. Locally served pages (test mode) get made-up ids and in-memory
+// 2027 is the pinned 2027 workbook, switched on at its activation. Locally served pages (test mode) get made-up ids and in-memory
 // samples, so the automated tests never touch a real file.
 const { resolveYear, listYears } = await import(new URL('../site/js/workbook/locate.js', import.meta.url).href);
 const years = live.years || [];
@@ -98,9 +105,13 @@ check('2026 is enabled and opens the pinned club workbook by name', y26.ok && y2
 check('The 2026 drive id is the expected one, unchanged', y26.ok && y26.workbook.driveId === EXPECTED.ledger.driveId && /^b![A-Za-z0-9_-]{20,}$/.test(y26.workbook.driveId));
 check('The 2026 item id is the expected one, unchanged', y26.ok && y26.workbook.itemId === EXPECTED.ledger.itemId && /^[0-9A-Z]{20,}$/.test(y26.workbook.itemId));
 const e27 = years.find(e => Number(e.year) === 2027);
-check('2027 is listed, disabled, and carries no drive or item id', Boolean(e27) && e27.enabled === false && e27.workbook.driveId === '' && e27.workbook.itemId === '', e27 ? `enabled=${e27.enabled}` : 'missing');
-check('2027 cannot be resolved to any workbook while disabled', resolveYear(live, 2027).ok === false && resolveYear(live, 2027).workbook === undefined, resolveYear(live, 2027).reason);
-check('Exactly the years 2026 and 2027 are offered, 2026 available and 2027 "Coming soon"', JSON.stringify(listYears(live).map(y => [y.year, y.available, y.note])) === JSON.stringify([[2026, true, ''], [2027, false, 'Coming soon']]), JSON.stringify(listYears(live).map(y => [y.year, y.available])));
+const y27 = resolveYear(live, 2027);
+check('2027 is enabled and opens the pinned 2027 workbook by its exact name', Boolean(e27) && e27.enabled === true && y27.ok && y27.workbook.name === EXPECTED.ledger2027.name && y27.workbook.name === 'TPAHA_2027.xlsx', y27.ok ? y27.workbook.name : y27.reason);
+check('The 2027 drive id is the expected one and has the form Microsoft gives a drive id (not a placeholder, a link or a path)', y27.ok && y27.workbook.driveId === EXPECTED.ledger2027.driveId && /^b![A-Za-z0-9_-]{20,}$/.test(y27.workbook.driveId));
+check('The 2027 item id is the expected one and has the form Microsoft gives an item id (not a placeholder, a link or a path)', y27.ok && y27.workbook.itemId === EXPECTED.ledger2027.itemId && /^[0-9A-Z]{20,}$/.test(y27.workbook.itemId));
+check('The 2027 workbook is a different file from the 2026 workbook', y27.ok && y27.workbook.itemId !== EXPECTED.ledger.itemId);
+check('Exactly the years 2026 and 2027 are offered, both available', JSON.stringify(listYears(live).map(y => [y.year, y.available, y.note])) === JSON.stringify([[2026, true, ''], [2027, true, '']]), JSON.stringify(listYears(live).map(y => [y.year, y.available])));
+check('This release is not earlier than the one that switched 2027 on', live.appVersion >= EXPECTED.year2027Release, live.appVersion);
 const yearNumbers = years.map(e => Number(e.year));
 const idPairs = years.filter(e => e.workbook && e.workbook.driveId && e.workbook.itemId).map(e => `${e.workbook.driveId}!${e.workbook.itemId}`);
 check('No year is listed twice and no two years share a workbook', new Set(yearNumbers).size === yearNumbers.length && new Set(idPairs).size === idPairs.length);
@@ -110,8 +121,8 @@ check('There is no second place that names a ledger workbook', live.workbooks.le
 for (const host of ['localhost', '127.0.0.1']) {
   const c = await asServedFrom(host);
   const ids = (c.years || []).map(e => `${e.workbook.driveId}|${e.workbook.itemId}`).join(' ');
-  check(`Served from "${host}": the year table carries no Microsoft file id (in-memory samples only)`, !ids.includes(EXPECTED.ledger.driveId) && !ids.includes(EXPECTED.ledger.itemId) && (c.years || []).every(e => e.workbook.driveId === '' || e.workbook.driveId === 'TEST'), ids);
-  check(`Served from "${host}": 2027 is disabled there too`, (c.years || []).some(e => Number(e.year) === 2027 && e.enabled === false));
+  check(`Served from "${host}": the year table carries no Microsoft file id (in-memory samples only)`, !ids.includes(EXPECTED.ledger.driveId) && !ids.includes(EXPECTED.ledger.itemId) && !ids.includes(EXPECTED.ledger2027.itemId) && (c.years || []).every(e => e.workbook.driveId === '' || e.workbook.driveId === 'TEST'), ids);
+  check(`Served from "${host}": both years are on, as published, each with its own made-up sample id`, JSON.stringify((c.years || []).map(e => [Number(e.year), e.enabled, e.workbook.itemId])) === JSON.stringify([[2026, true, 'TEST'], [2027, true, 'TEST-2027']]));
 }
 check('The ledger page has no workbook picker', live.allowWorkbookPicker === false);
 check('The Winter Storage workbook stays unpinned (out of scope)', live.workbooks.storage.driveId === '' && live.workbooks.storage.itemId === '');

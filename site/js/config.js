@@ -48,7 +48,8 @@ const ENTRA = {
 // never opens one year in place of another. A year listed twice, or two years carrying the same ids, are refused.
 // Adding a year later is an entry here plus `npm run verify:config`; no other code changes.
 //
-// 2026 is the club workbook pinned on 2026-11-03; its ids are unchanged. 2027 has no workbook yet.
+// 2026 is the club workbook pinned on 2026-11-03; its ids are unchanged. 2027 is TPAHA_2027.xlsx in the same
+// folder, pinned by the drive and item ids Microsoft reports for it (read on the Diagnostics page, never from a link).
 const FINANCIAL_YEARS = [
   {
     year: 2026,
@@ -61,16 +62,20 @@ const FINANCIAL_YEARS = [
   },
   {
     year: 2027,
-    enabled: false,
-    workbook: { name: 'TPAHA_2027.xlsx', driveId: '', itemId: '' },
+    enabled: true,
+    workbook: {
+      name: 'TPAHA_2027.xlsx',
+      driveId: 'b!O4R42hSWcEGFTomb8sxHJ9A0OrJC045NrcKyGO_FkY9O3XaCxPiCSKILopSmUmlS',
+      itemId: '01WV6K6T2TLSIYZLVCXZDYWDW3KJESRJXB',
+    },
   },
 ];
 // Test mode (locally served pages): the same shape, pointing at in-memory sample workbooks with made-up figures.
-// The ids are labels for the samples and reach nothing at Microsoft. 2027 stays disabled here too; the automated
-// two-year test switches its sample on for itself (js/treasurer/test-env.js).
+// The ids are labels for the samples and reach nothing at Microsoft. Both years are on, as published; a test that
+// needs a year that is not open yet switches 2027 off for its own tab (js/treasurer/test-env.js).
 const LOCAL_YEARS = [
   { year: 2026, enabled: true, workbook: { name: 'TPAHA_2026 (1).xlsx', driveId: 'TEST', itemId: 'TEST' } },
-  { year: 2027, enabled: false, workbook: { name: 'TPAHA_2027 (sample).xlsx', driveId: '', itemId: '' } },
+  { year: 2027, enabled: true, workbook: { name: 'TPAHA_2027 (test).xlsx', driveId: 'TEST', itemId: 'TEST-2027' } },
 ];
 const NO_WORKBOOK = { driveId: '', itemId: '', name: '' };
 
@@ -93,6 +98,6 @@ export const CONFIG = {
     writerModel: 'single',
     note: 'Pilot: one designated writer at a time. Do not use this page in two tabs or on two devices, and do not edit the workbook in Excel or run its script buttons while it is in use. Simultaneous editing is not supported.',
   },
-  appVersion: '2026.12.15',       // change on every release, together with data-release in the four pages (npm run verify:config checks they agree)
+  appVersion: '2026.12.16',       // change on every release, together with data-release in the four pages (npm run verify:config checks they agree)
   siteName: 'TPAHA Treasurer',
 };

@@ -93,12 +93,13 @@ test('V1: Diagnostics still rejects a helper table ordered by date alone, with t
   await expect(page.locator('#btn-selftest')).toBeDisabled();
 });
 
-// ---- 2026-12-15: finding the configured 2027 file name before 2027 is enabled --------------------------------
+// ---- Finding the file that carries a configured name (2027 is enabled since 2026.12.16; the "not enabled" wording
+// for a year that is listed but still off is covered in tests/unit/locate.test.js) ---------------------------
 test('the search list says which file carries a configured name, which are look-alikes, and chooses nothing by itself', async ({ page }) => {
   await page.goto('/diagnostics.html');
   await page.evaluate(() => {
     const c = (itemId, name) => ({ driveId: 'TEST', itemId, name, extension: 'xlsx', path: '/Financial Records (sample)', size: 83716, lastModified: '2026-12-14T00:00:00Z', webUrl: '', source: 'mine', sharedBy: '' });
-    window.__tpahaDiagExtraCandidates = [c('S27', 'TPAHA_2027 (sample).xlsx'), c('S27T', 'TPAHA_2027 (sample) TEST_v2.xlsx'), c('S27B', 'TPAHA_2027 (sample) (1).xlsx'), c('OTHER', 'Winter storage.xlsx')];
+    window.__tpahaDiagExtraCandidates = [c('S27', 'TPAHA_2027 (test).xlsx'), c('S27T', 'TPAHA_2027 (test) TEST_v2.xlsx'), c('S27B', 'TPAHA_2027 (test) (1).xlsx'), c('OTHER', 'Winter storage.xlsx')];
   });
   await page.click('#btn-find');
   const rows = page.locator('#candidates tbody tr');
@@ -107,7 +108,7 @@ test('the search list says which file carries a configured name, which are look-
   const y27 = page.locator('#candidates tbody tr[data-item="S27"] [data-match]');
   await expect(y27).toHaveAttribute('data-match', 'exact');
   await expect(y27).toContainText(/Exact configured name for 2027/);
-  await expect(y27).toContainText(/not enabled/);
+  await expect(y27).not.toContainText(/not enabled/);
   await expect(page.locator('#candidates tbody tr[data-item="S27T"] [data-match]')).toHaveAttribute('data-match', 'similar');
   await expect(page.locator('#candidates tbody tr[data-item="S27T"] [data-match]')).toContainText(/not the configured name/);
   await expect(page.locator('#candidates tbody tr[data-item="S27B"] [data-match]')).toHaveAttribute('data-match', 'similar');

@@ -9,6 +9,22 @@ or in the repository; nothing has connected to Microsoft 365; no production work
 
 ---
 
+## 2026-12-16 — Stage 2: 2027 Financials connected to `TPAHA_2027.xlsx`: **prepared and tested locally as release 2026.12.16; NOT published; awaiting review and Cody's final sign-off**
+
+Brief `Claude_Treasurer_Stage2.md`. Baseline `fab669c` (Stage 1 release `4beda2b`), equal to `origin/main`.
+Checklist Part 1 was repeated read-only: one `TPAHA_2027.xlsx` in `Financial Records`, ids as in the prepared
+change, a different file from 2026, sharing identical to 2026, and the file byte-identical to the one examined on
+2026-12-15 (year cell 2027, blank prior-year balance). The prepared activation diff was applied: 2027 enabled and
+pinned in `site/js/config.js`, the verifier pinned to the same ids, release value `2026.12.16` in `config.js` and
+the four pages. Locally served pages now have the released shape too (both years on, each with its own sample);
+a test switches 2027 off for itself to keep the "Coming soon" behaviour tested. Results: `verify:config` 63/63;
+unit 274/274; browser suite 496 passed, 2 skipped, 0 failed on three browser projects. Neither workbook, no
+permission, script or Microsoft setting was changed; no live entry and no write-capable self-test. Not
+established: the Treasurer page opening the real 2027 workbook (first possible after publishing). Results:
+`data/review/2026-12-16-stage2-activation/STAGE2-RESULTS.md`.
+
+---
+
 ## 2026-12-15 — Corrections from the independent review of 2026-12-13/15, and the 2027 connection prepared: **Stage 1 PUBLISHED 2026-12-15 as commit `4beda2b` (release 2026.12.15); 2027 still disabled; Stage 2 (2027 activation) NOT approved and not done**
 
 **Publication record (Stage 1).** Cody approved Stage 1 on 2026-12-15 after ChatGPT's independent review. The

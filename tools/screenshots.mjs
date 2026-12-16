@@ -31,7 +31,7 @@ const openYear = async (page, year) => { await page.click(`#year-picker [data-ye
 for (const [label, options] of [['desktop', { viewport: { width: 1280, height: 800 } }], ['phone', { ...devices['iPhone 13'] }]]) {
   const shot = async (page, name) => { await page.waitForTimeout(250); await page.screenshot({ path: join(out, `${label}-${name}.png`) }); };
 
-  // The published shape: 2026 open, 2027 "Coming soon".
+  // The published shape since 2026.12.16: both years open.
   let context = await browser.newContext(options);
   let page = await context.newPage();
   await page.addInitScript(() => { try { sessionStorage.setItem('tpaha:test-writer-ack', '1'); } catch { /* ignore */ } });

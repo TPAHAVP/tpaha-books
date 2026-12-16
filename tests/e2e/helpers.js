@@ -5,8 +5,10 @@ import { expect } from '@playwright/test';
 
 /** Pilot rule acknowledged once per browser session, so tests are not asked before every Correct/Delete. */
 export const ACK = () => { try { sessionStorage.setItem('tpaha:test-writer-ack', '1'); } catch { /* ignore */ } };
-/** Switches the 2027 sample workbook on for this tab (the two-year tests only). */
+/** Since release 2026.12.16 both years are on by default, as published; kept so the two-year tests read as before. */
 export const TWO_YEARS = () => { try { sessionStorage.setItem('tpaha:test-two-years', '1'); } catch { /* ignore */ } };
+/** Switches 2027 off for this tab: listed, "Coming soon", no workbook. Keeps the disabled-year behaviour tested. */
+export const YEAR_2027_OFF = () => { try { sessionStorage.setItem('tpaha:test-2027-disabled', '1'); } catch { /* ignore */ } };
 
 /** The next click on "Sign in with Microsoft" ends this way: { outcome: 'ok' | 'cancel' | 'denied', account: 'a' | 'b' }. */
 export async function nextSignIn(page, next) {

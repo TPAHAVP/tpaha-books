@@ -1,7 +1,7 @@
 // TPAHA Treasurer: one way in, a lock that ends access when the member leaves, and a safe choice of financial year.
 // TEST MODE throughout (localhost): mock sign-in, in-memory sample workbooks, no Microsoft.
 import { test, expect } from '@playwright/test';
-import { TWO_YEARS, nextSignIn, signIn, chooseYear, ledgerShown, openLedger, requestCount, ledgerRequestCount, countPageLoads, writeCount, expectNoRecords, expectSignInOnly } from './helpers.js';
+import { TWO_YEARS, YEAR_2027_OFF, nextSignIn, signIn, chooseYear, ledgerShown, openLedger, requestCount, ledgerRequestCount, countPageLoads, writeCount, expectNoRecords, expectSignInOnly } from './helpers.js';
 
 const errorsOf = page => { const errors = []; page.on('pageerror', e => errors.push(String(e))); return errors; };
 const fillEntry = async (page, { date = '2026-09-06', description = 'Treasurer test', amount = '12.34' } = {}) => {
@@ -47,9 +47,9 @@ test('the exact saved address ledger.html leads through sign-in to "Choose a fin
   await expect(y26).toContainText('2026 Financials');
   await expect(y26).toBeEnabled();
   await expect(y27).toContainText('2027 Financials');
-  await expect(y27).toContainText('Coming soon');
-  await expect(y27).toBeDisabled();
-  // The only available year is NOT opened automatically.
+  await expect(y27).toBeEnabled();                       // since release 2026.12.16 both years are open
+  await expect(page.locator('#year-picker')).not.toContainText('Coming soon');
+  // No year is opened automatically.
   await page.waitForTimeout(300);
   await expectNoRecords(page);
   expect(await requestCount(page, 2026)).toBe(0);
@@ -351,9 +351,12 @@ test('another account on the same device does not see the first account\'s unsav
 });
 
 // ================================================================================== 3. year selection is safe
-test('2027 is disabled: it cannot be opened from the page, and asking for it anyway opens nothing', async ({ page }) => {
+test('a year that is listed but disabled: it says "Coming soon", cannot be opened from the page, and asking for it anyway opens nothing', async ({ page }) => {
+  await page.addInitScript(YEAR_2027_OFF);
   await page.goto('/ledger.html');
   await signIn(page);
+  await expect(page.locator('#year-picker [data-year="2027"]')).toContainText('Coming soon');
+  await expect(page.locator('#year-picker [data-year="2027"]')).toBeDisabled();
   await page.locator('#year-picker [data-year="2027"]').click({ force: true }).catch(() => {});
   await page.waitForTimeout(200);
   await expect(page.locator('#year-picker')).toBeVisible();

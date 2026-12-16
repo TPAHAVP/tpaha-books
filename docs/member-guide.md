@@ -30,7 +30,7 @@ and pauses (see below), but it cannot always undo it.
 
 1. Open the link or shortcut you were given. Every way in (the link, the shortcut in the PDF, the icon on your phone's home screen) opens the same page, titled **TPAHA Treasurer**.
 2. Press **Sign in with Microsoft** and sign in with your TPAHA account, the same one you use for email. You will never be asked for your password by the site itself; the sign-in page is Microsoft's. Microsoft asks for your sign-in **every time** the page is opened; that is deliberate.
-3. On **Choose a financial year**, press **2026 Financials**. A year marked **Coming soon** cannot be opened yet. The page never opens a year by itself.
+3. On **Choose a financial year**, press the year you are working in: **2026 Financials** or **2027 Financials**. Each year is its own workbook; check the year shown at the top before you enter anything. In 2027 the page says the prior-year balance has not been entered until the treasurer enters the approved 2026 closing figure. A year marked **Coming soon** cannot be opened yet. The page never opens a year by itself.
 4. The year you chose is shown at the top of every screen. **Change year** takes you back to the year list without signing in again.
 
 If you see "not assigned" from Microsoft, your account has not been added yet; ask the administrator.
